@@ -21,6 +21,7 @@
 
 using namespace CmFuzzTest;
 namespace OHOS {
+    static const uint32_t CERT_PURPOSE_COUNT = 4;
     bool DoSomethingInterestingWithMyAPI(const uint8_t* data, size_t size)
     {
         uint32_t minSize = sizeof(struct CmBlob) + sizeof(struct UkeyInfo);
@@ -40,7 +41,7 @@ namespace OHOS {
 
         struct UkeyInfo ukeyInfo;
         ukeyInfo.certPurpose = static_cast<enum CmCertificatePurpose>(
-            (remainSize > 0) ? (myData[offset] % 4) : 0);
+            (remainSize > 0) ? (myData[offset] % CERT_PURPOSE_COUNT) : 0);
 
         struct CredentialDetailList credentialDetailList = { 0, nullptr };
 

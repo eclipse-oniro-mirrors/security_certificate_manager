@@ -22,6 +22,7 @@
 using namespace CmFuzzTest;
 namespace OHOS {
     static const uint32_t PATH_MAX_LEN = 256;
+    static const uint32_t CERT_TYPE_COUNT = 4;
 
     bool DoSomethingInterestingWithMyAPI(const uint8_t* data, size_t size)
     {
@@ -50,7 +51,7 @@ namespace OHOS {
         uint32_t pathLen = PATH_MAX_LEN;
 
         CertmanagerTest::MockHapToken mockHap;
-        (void)CmGetCertStorePath(static_cast<enum CmCertType>(certType % 4), userId, path, pathLen);
+        (void)CmGetCertStorePath(static_cast<enum CmCertType>(certType % CERT_TYPE_COUNT), userId, path, pathLen);
 
         CmFree(myData);
         return true;

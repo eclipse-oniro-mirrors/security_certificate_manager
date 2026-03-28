@@ -35,7 +35,10 @@ namespace OHOS {
         credential.certNum = 1;
         credential.keyNum = 1;
 
-        uint32_t dataSize = (size > MAX_LEN_CERTIFICATE_CHAIN) ? MAX_LEN_CERTIFICATE_CHAIN : static_cast<uint32_t>(size);
+        uint32_t dataSize = static_cast<uint32_t>(size);
+        if (size > MAX_LEN_CERTIFICATE_CHAIN) {
+            dataSize = MAX_LEN_CERTIFICATE_CHAIN;
+        }
         uint8_t *credDataBuf = static_cast<uint8_t *>(CmMalloc(dataSize));
         if (credDataBuf == nullptr) {
             return false;
