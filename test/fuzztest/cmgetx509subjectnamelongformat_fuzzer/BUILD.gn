@@ -15,7 +15,7 @@ import("//base/security/certificate_manager/cert_manager.gni")
 import("//build/config/features.gni")
 import("//build/test.gni")
 
-module_output_path = "certificate_manager/certificate_manager"
+module_output_path = "security_certificate_manager/security_certificate_manager"
 
 ##############################fuzztest##########################################
 ohos_fuzztest("CmGetX509SubjectNameLongFormatFuzzTest") {
