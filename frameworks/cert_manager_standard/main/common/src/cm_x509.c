@@ -22,7 +22,9 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/pkcs7.h>
+#include <openssl/x509v3.h>
 
+#include <arpa/inet.h>
 #include <string.h>
 #include <time.h>
 
@@ -370,6 +372,169 @@ int32_t GetSubjectNameAndAlias(X509 *x509cert, const struct CmBlob *certAlias,
     int32_t ret = GetDisplayName(x509cert, certAlias, (char *)subjectName->data, displayName);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("GetDisplayName failed");
+        return ret;
+    }
+    return CM_SUCCESS;
+}
+
+/* Copy one SAN entry of an ASN1_STRING type (DNS/email/URI) as UTF-8, return its length. */
+static int32_t CopyGeneralNameString(const ASN1_STRING *asnStr, char *outBuf, uint32_t outBufMaxSize)
+{
+    char *data = NULL;
+    int32_t length = ASN1_STRING_to_UTF8((unsigned char **)&data, (ASN1_STRING *)asnStr);
+    if (length < 0 || data == NULL) {
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+    if ((uint32_t)length >= outBufMaxSize) {
+        OPENSSL_free(data);
+        return CMR_ERROR_BUFFER_TOO_SMALL;
+    }
+    if (strncpy_s(outBuf, outBufMaxSize, data, length) != EOK) {
+        OPENSSL_free(data);
+        return CMR_ERROR_MEM_OPERATION_COPY;
+    }
+    OPENSSL_free(data);
+    return length;
+}
+
+/* Copy one SAN IP entry as the dotted/colon text form, return its length. */
+static int32_t CopyGeneralNameIp(const ASN1_OCTET_STRING *ipAddr, char *outBuf, uint32_t outBufMaxSize)
+{
+    int family = 0;
+    if (ipAddr == NULL) {
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+    if (ipAddr->length == 4) { /* 4: IPv4 bytes */
+        family = AF_INET;
+    } else if (ipAddr->length == 16) { /* 16: IPv6 bytes */
+        family = AF_INET6;
+    } else {
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+    if (inet_ntop(family, ipAddr->data, outBuf, outBufMaxSize) == NULL) {
+        return CMR_ERROR_BUFFER_TOO_SMALL;
+    }
+    return (int32_t)strlen(outBuf);
+}
+
+/*
+ * Fill displayName with the first subjectAltName entry that converts to a
+ * printable name (DNS, email, URI or IP address) and fits into the buffer.
+ * Return CM_SUCCESS when an entry is used, CMR_ERROR_NOT_EXIST otherwise.
+ */
+static int32_t GetX509SanName(const X509 *x509cert, struct CmBlob *displayName)
+{
+    GENERAL_NAMES *sanNames = X509_get_ext_d2i((X509 *)x509cert, NID_subject_alt_name, NULL, NULL);
+    if (sanNames == NULL) {
+        CM_LOG_I("no subjectAltName extension in cert");
+        return CMR_ERROR_NOT_EXIST;
+    }
+    int32_t ret = CMR_ERROR_NOT_EXIST;
+    char sanBuf[NAME_MAX_SIZE] = { 0 };
+    for (int i = 0; i < sk_GENERAL_NAME_num(sanNames); ++i) {
+        GENERAL_NAME *genName = sk_GENERAL_NAME_value(sanNames, i);
+        if (genName == NULL) {
+            continue;
+        }
+        int32_t sanLen = 0;
+        switch (genName->type) {
+            case GEN_DNS:
+                sanLen = CopyGeneralNameString(genName->d.dNSName, sanBuf, sizeof(sanBuf));
+                break;
+            case GEN_EMAIL:
+                sanLen = CopyGeneralNameString(genName->d.rfc822Name, sanBuf, sizeof(sanBuf));
+                break;
+            case GEN_URI:
+                sanLen = CopyGeneralNameString(genName->d.uniformResourceIdentifier, sanBuf, sizeof(sanBuf));
+                break;
+            case GEN_IPADD:
+                sanLen = CopyGeneralNameIp(genName->d.iPAddress, sanBuf, sizeof(sanBuf));
+                break;
+            default:
+                continue;
+        }
+        if (sanLen <= 0 || (uint32_t)sanLen >= displayName->size) {
+            continue; /* entry unusable or too long, try the next one */
+        }
+        if (memcpy_s(displayName->data, displayName->size, sanBuf, sanLen + 1) != EOK) {
+            ret = CMR_ERROR_MEM_OPERATION_COPY;
+            break;
+        }
+        displayName->size = (uint32_t)sanLen + 1;
+        ret = CM_SUCCESS;
+        break;
+    }
+    GENERAL_NAMES_free(sanNames);
+    return ret;
+}
+
+static int32_t CopyNoNameAlias(struct CmBlob *displayName)
+{
+    uint32_t noNameLen = (uint32_t)strlen(CM_ALIAS_NAME_NULL);
+    if (displayName->size <= noNameLen) {
+        CM_LOG_E("displayName size[%u] too small for no-name alias", displayName->size);
+        return CMR_ERROR_BUFFER_TOO_SMALL;
+    }
+    if (memcpy_s(displayName->data, displayName->size, CM_ALIAS_NAME_NULL, noNameLen + 1) != EOK) {
+        return CMR_ERROR_MEM_OPERATION_COPY;
+    }
+    displayName->size = noNameLen + 1;
+    return CM_SUCCESS;
+}
+
+/*
+ * User CA cert alias chain: provided alias > subject CN > OU > O >
+ * first printable subjectAltName entry > fixed "[no name]".
+ */
+static int32_t GetUserCertDisplayName(X509 *x509cert, const struct CmBlob *certAlias,
+    const char *subjectName, struct CmBlob *displayName)
+{
+    int32_t ret = CM_SUCCESS;
+    if (strcmp("", (char *)certAlias->data) != 0) {
+        if (memcpy_s(displayName->data, displayName->size, certAlias->data, certAlias->size) != EOK) {
+            CM_LOG_E("copy displayname failed");
+            return CMR_ERROR_MEM_OPERATION_COPY;
+        }
+        displayName->size = certAlias->size;
+        displayName->data[displayName->size - 1] = '\0';
+        return CM_SUCCESS;
+    }
+    if (strcmp(CM_SUBJECT_NAME_NULL, subjectName) != 0) {
+        /* at least one of CN/OU/O present: keep the CN-OU-O fallback chain */
+        ret = GetX509FirstSubjectName(x509cert, displayName);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("GetX509FirstSubjectName failed");
+            return ret;
+        }
+        return CM_SUCCESS;
+    }
+    /* CN/OU/O all empty: fall back to the subjectAltName, then the fixed "[no name]" */
+    ret = GetX509SanName(x509cert, displayName);
+    if (ret == CM_SUCCESS) {
+        return CM_SUCCESS;
+    }
+    return CopyNoNameAlias(displayName);
+}
+
+int32_t GetSubjectNameAndUserCertAlias(X509 *x509cert, const struct CmBlob *certAlias,
+    struct CmBlob *subjectName, struct CmBlob *displayName)
+{
+    if ((x509cert == NULL) || (CmCheckBlob(certAlias) != CM_SUCCESS) ||
+        (subjectName == NULL) || (displayName == NULL)) {
+        CM_LOG_E("input param is invalid");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    int32_t subjectLen = GetX509SubjectNameLongFormat(x509cert, (char *)subjectName->data, MAX_LEN_SUBJECT_NAME);
+    if (subjectLen <= 0) {
+        CM_LOG_E("get cert subjectName failed");
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+    subjectName->size = (uint32_t)subjectLen + 1;
+
+    int32_t ret = GetUserCertDisplayName(x509cert, certAlias, (char *)subjectName->data, displayName);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("GetUserCertDisplayName failed");
         return ret;
     }
     return CM_SUCCESS;

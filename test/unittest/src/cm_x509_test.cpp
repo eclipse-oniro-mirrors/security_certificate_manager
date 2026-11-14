@@ -14,6 +14,7 @@
  */
 
 #include <cstring>
+#include <string>
 #include <gtest/gtest.h>
 
 #include "securec.h"
@@ -25,6 +26,7 @@
 #include "cm_cert_data_user.h"
 #include "cm_cert_data_p7b.h"
 #include "cm_cert_data_chain_key.h"
+#include "cm_cert_data_san.h"
 
 using namespace testing::ext;
 
@@ -786,6 +788,158 @@ HWTEST_F(CmX509Test, GetX509IssueNameLongFormatSnprintfFails, TestSize.Level0)
     EXPECT_TRUE(ret == CMR_ERROR_MEM_OPERATION_PRINT || ret == CMR_ERROR_BUFFER_TOO_SMALL || ret < 0);
     FreeCertContext(cert);
 }
+
+/* ---------- GetSubjectNameAndUserCertAlias: user CA cert alias chain ---------- */
+/* user CA install alias chain: provided alias > CN > OU > O > SAN > "[no name]" */
+
+static void TestUserCertAlias(const std::string &certPem, const std::string &expectAlias)
+{
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(certPem.c_str()), certPem.size());
+    ASSERT_NE(cert, nullptr);
+    uint8_t aliasBuf[] = ""; /* empty alias: derive from the certificate */
+    struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
+    uint8_t subjBuf[MAX_LEN_SUBJECT_NAME] = {0};
+    struct CmBlob subjectName = { sizeof(subjBuf), subjBuf };
+    uint8_t dispBuf[MAX_LEN_CERT_ALIAS] = {0};
+    struct CmBlob displayName = { sizeof(dispBuf), dispBuf };
+
+    int32_t ret = GetSubjectNameAndUserCertAlias(cert, &alias, &subjectName, &displayName);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    EXPECT_STREQ(reinterpret_cast<char *>(displayName.data), expectAlias.c_str());
+    EXPECT_EQ(displayName.size, expectAlias.size() + 1);
+    FreeCertContext(cert);
+}
+
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasNullArgs, TestSize.Level0)
+{
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_certData06), strlen(g_certData06));
+    ASSERT_NE(cert, nullptr);
+    uint8_t aliasBuf[64] = {0};
+    struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
+    uint8_t subjBuf[MAX_LEN_SUBJECT_NAME] = {0};
+    struct CmBlob subjectName = { sizeof(subjBuf), subjBuf };
+    uint8_t dispBuf[256] = {0};
+    struct CmBlob displayName = { sizeof(dispBuf), dispBuf };
+
+    EXPECT_EQ(GetSubjectNameAndUserCertAlias(nullptr, &alias, &subjectName, &displayName),
+        CMR_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(GetSubjectNameAndUserCertAlias(cert, nullptr, &subjectName, &displayName),
+        CMR_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(GetSubjectNameAndUserCertAlias(cert, &alias, nullptr, &displayName),
+        CMR_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(GetSubjectNameAndUserCertAlias(cert, &alias, &subjectName, nullptr),
+        CMR_ERROR_INVALID_ARGUMENT);
+    FreeCertContext(cert);
+}
+
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasWithAlias, TestSize.Level0)
+{
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_certData06), strlen(g_certData06));
+    ASSERT_NE(cert, nullptr);
+    uint8_t aliasBuf[64] = {0};
+    strcpy_s(reinterpret_cast<char *>(aliasBuf), sizeof(aliasBuf), "myalias");
+    struct CmBlob alias = { strlen(reinterpret_cast<char *>(aliasBuf)) + 1, aliasBuf };
+    uint8_t subjBuf[MAX_LEN_SUBJECT_NAME] = {0};
+    struct CmBlob subjectName = { sizeof(subjBuf), subjBuf };
+    uint8_t dispBuf[256] = {0};
+    struct CmBlob displayName = { sizeof(dispBuf), dispBuf };
+
+    int32_t ret = GetSubjectNameAndUserCertAlias(cert, &alias, &subjectName, &displayName);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    EXPECT_STREQ(reinterpret_cast<char *>(displayName.data), "myalias");
+    FreeCertContext(cert);
+}
+
+/* CN present -> alias is the subject CN (existing behavior kept) */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasCnPresent, TestSize.Level0)
+{
+    TestUserCertAlias(g_certData06, "127.0.0.1");
+}
+
+/* no CN, but O present -> alias falls back through the kept CN-OU-O chain */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasOuOChainFallback, TestSize.Level0)
+{
+    TestUserCertAlias(g_ouOnlyCert, "OpenHarmony Org Only");
+}
+
+/* CN/OU/O all empty, SAN DNS entry -> alias is the SAN DNS name */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanDns, TestSize.Level0)
+{
+    TestUserCertAlias(g_sanCertDns, "ca.san-dns.openharmony.com");
+}
+
+/* CN/OU/O all empty, SAN email entry -> alias is the SAN email */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanEmail, TestSize.Level0)
+{
+    TestUserCertAlias(g_sanCertEmail, "admin@san-email.openharmony.com");
+}
+
+/* CN/OU/O all empty, SAN URI entry -> alias is the SAN URI */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanUri, TestSize.Level0)
+{
+    TestUserCertAlias(g_sanCertUri, "https://ca.san-uri.openharmony.com");
+}
+
+/* CN/OU/O all empty, SAN IP entry -> alias is the SAN IP address */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanIp, TestSize.Level0)
+{
+    TestUserCertAlias(g_sanCertIp, "192.168.10.1");
+}
+
+/* CN/OU/O all empty, no SAN -> alias is the fixed "[no name]" */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasNoName, TestSize.Level0)
+{
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertNone), strlen(g_sanCertNone));
+    ASSERT_NE(cert, nullptr);
+    uint8_t aliasBuf[] = "";
+    struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
+    uint8_t subjBuf[MAX_LEN_SUBJECT_NAME] = {0};
+    struct CmBlob subjectName = { sizeof(subjBuf), subjBuf };
+    uint8_t dispBuf[MAX_LEN_CERT_ALIAS] = {0};
+    struct CmBlob displayName = { sizeof(dispBuf), dispBuf };
+
+    int32_t ret = GetSubjectNameAndUserCertAlias(cert, &alias, &subjectName, &displayName);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    EXPECT_STREQ(reinterpret_cast<char *>(subjectName.data), CM_SUBJECT_NAME_NULL);
+    EXPECT_STREQ(reinterpret_cast<char *>(displayName.data), CM_ALIAS_NAME_NULL);
+    FreeCertContext(cert);
+}
+
+/* displayName too small to hold even "[no name]" -> error */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasNoNameBufferTooSmall, TestSize.Level0)
+{
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertNone), strlen(g_sanCertNone));
+    ASSERT_NE(cert, nullptr);
+    uint8_t aliasBuf[] = "";
+    struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
+    uint8_t subjBuf[MAX_LEN_SUBJECT_NAME] = {0};
+    struct CmBlob subjectName = { sizeof(subjBuf), subjBuf };
+    uint8_t dispBuf[4] = {0}; /* smaller than strlen("[no name]") + 1 */
+    struct CmBlob displayName = { sizeof(dispBuf), dispBuf };
+
+    int32_t ret = GetSubjectNameAndUserCertAlias(cert, &alias, &subjectName, &displayName);
+    EXPECT_EQ(ret, CMR_ERROR_BUFFER_TOO_SMALL);
+    FreeCertContext(cert);
+}
+
+/* provided alias larger than displayName -> memcpy_s fails */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasAliasTooLong, TestSize.Level0)
+{
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_certData06), strlen(g_certData06));
+    ASSERT_NE(cert, nullptr);
+    uint8_t aliasBuf[512] = {0};
+    (void)memset_s(aliasBuf, sizeof(aliasBuf), 'x', sizeof(aliasBuf) - 1);
+    struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
+    uint8_t subjBuf[MAX_LEN_SUBJECT_NAME] = {0};
+    struct CmBlob subjectName = { sizeof(subjBuf), subjBuf };
+    uint8_t dispBuf[8] = {0}; /* too small */
+    struct CmBlob displayName = { sizeof(dispBuf), dispBuf };
+
+    int32_t ret = GetSubjectNameAndUserCertAlias(cert, &alias, &subjectName, &displayName);
+    EXPECT_EQ(ret, CMR_ERROR_MEM_OPERATION_COPY);
+    FreeCertContext(cert);
+}
+
 /* ---------- CmGetCertPubKeyHashHex ---------- */
 
 /* precomputed independently of the code under test:
