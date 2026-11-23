@@ -139,8 +139,8 @@ generate_static_abc("ability_runtime_ukey_auth_extension_ability_abc") {
   base_url = "ets/"
 
   files = [
-    "ets/@ohos.security.UkeyAuthExtensionAbility.ets",
-    "ets/@ohos.security.UkeyAuthExtensionContext.ets",
+    "ets/@ohos.security.UkeyAuthExtensionAbility.ats",
+    "ets/@ohos.security.UkeyAuthExtensionContext.ats",
   ]
 
   paths_keys = [

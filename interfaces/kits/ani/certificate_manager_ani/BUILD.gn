@@ -78,7 +78,7 @@ ohos_shared_library("certmanager_ani") {
 
 generate_static_abc("certmanager_abc") {
   base_url = "./ets"
-  files = [ "./ets/@ohos.security.certManager.ets" ]
+  files = [ "./ets/@ohos.security.certManager.ats" ]
   is_boot_abc = "True"
   device_dst_file = "/system/framework/certmanager_abc.abc"
 }

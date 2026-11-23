@@ -85,7 +85,7 @@ ohos_shared_library("certmanager_dialog_ani") {
 
 generate_static_abc("certmanager_dialog_abc") {
   base_url = "./ets"
-  files = [ "./ets/@ohos.security.certManagerDialog.ets" ]
+  files = [ "./ets/@ohos.security.certManagerDialog.ats" ]
   is_boot_abc = "True"
   device_dst_file = "/system/framework/certmanager_dialog_abc.abc"
 }
