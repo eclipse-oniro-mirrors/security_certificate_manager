@@ -16,47 +16,25 @@
 #include "cm_cloud_policy_store.h"
 
 #include <cerrno>
-#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <string>
 #include <sys/stat.h>
-#include <system_error>
 #include <unistd.h>
 
+#include "cm_cloud_setting_value.h"
 #include "cm_log.h"
 
 namespace {
 /* every path this module touches is fixed at build time: the cm_type.h
  * bases plus this header's names, never any caller-provided path */
-const char CLOUD_POLICY_FILE_PATH[] = FORCE_CHECK_POLICY_DIR "/" CM_CLOUD_POLICY_FILE_NAME;
 const char CLOUD_VERSION_FILE_PATH[] = FORCE_CHECK_POLICY_DIR "/" CM_CLOUD_VERSION_FILE_NAME;
 const char CLOUD_TMP_DIR_PATH[] = REVOCATION_CACHE_BASE CM_CLOUD_TMP_DIR_NAME;
 
-/* the forceCheck ancestor chain, outermost first: printed one line per
- * level when the self-heal mkdir fails, so one failing run names the
- * exact directory that denied the service */
-const char *const FORCE_CHECK_ANCESTORS[] = {
-    "/data",
-    "/data/service",
-    "/data/service/el1",
-    "/data/service/el1/public",
-    "/data/service/el1/public/for-all-app",
-    "/data/service/el1/public/for-all-app/cert_manager_service",
-    "/data/service/el1/public/for-all-app/cert_manager_service/certificates",
-    REVOCATION_CACHE_BASE,
-    FORCE_CHECK_POLICY_DIR,
-};
-
 /* stream-copy chunk for publishing a staged file into forceCheck */
 constexpr uint32_t PUBLISH_COPY_CHUNK = 4096;
-/* a valid version is at most 20 decimal digits; anything at or above this
- * read length is malformed by definition and never parsed */
-constexpr uint32_t VERSION_READ_MAX_LEN = 64;
-/* the st_mode permission bits, for the ancestor diagnostics */
-constexpr unsigned int ST_MODE_PERM_BITS = 0777;
 
 bool PathIsDir(const char *path)
 {
@@ -167,106 +145,58 @@ void RemoveTreeNoFollow(const std::string &path)
 }
 
 /*
- * Strict decimal parse: only fully consumed input is a version. Everything
- * else -- empty content, trailing garbage, a leading sign, or an
- * overflowing digit count -- reads as false, so a malformed store keeps
- * the sync gating on a fresh state instead of trusting a broken file.
- * version is assigned only on success.
+ * Validate a stored version string over exactly len bytes through the
+ * one shared version-string contract (CmCloudVersionBytesAreValid):
+ * a malformed store keeps the sync gating on a fresh state instead of
+ * trusting a broken file. The length is the caller's byte count: the
+ * walk reads within it and never depends on a terminator. version is
+ * assigned only on success, byte-identical to what a write stored.
  */
-bool ParseVersionContent(const char *buf, uint64_t &version)
+bool ParseVersionContent(const char *buf, size_t len, std::string &version)
 {
-    /* skip the leading whitespace, so the sign check sees the first real
-     * character */
-    size_t first = strspn(buf, " \t\n\v\f\r");
-    if ((buf[first] == '-') || (buf[first] == '+')) {
+    if (!CmCloudVersionBytesAreValid(buf, len)) {
         return false;
     }
-    uint64_t parsed = 0;
-    const size_t len = strlen(buf);
-    const auto [ptr, ec] = std::from_chars(buf + first, buf + len, parsed);
-    if ((ec != std::errc()) || (ptr != buf + len)) {
-        return false;
-    }
-    version = parsed;
+    version.assign(buf, len);
     return true;
 }
 } // namespace
 
-/* every forceCheck ancestor stat'ed and logged: one failing self-heal run
- * shows which directory (still) blocks the service -- missing, wrong
- * owner, wrong mode or an error of its own */
-static void LogForceCheckAncestors(void)
+int32_t CmCloudStorePrepareVersionFile(void)
 {
-    for (const char *const ancestor : FORCE_CHECK_ANCESTORS) {
-        struct stat st = {};
-        if (stat(ancestor, &st) != 0) {
-            CM_LOG_E("self-heal stat %s failed, errno = 0x%x", ancestor, errno);
-        } else {
-            CM_LOG_E("self-heal stat %s: type = 0x%x, uid = %d, gid = %d, mode = 0%o",
-                ancestor, st.st_mode, static_cast<int>(st.st_uid),
-                static_cast<int>(st.st_gid), static_cast<unsigned int>(st.st_mode & ST_MODE_PERM_BITS));
-        }
+    /* an existing version is never rewritten: a device that has synced
+     * keeps its version through every later round */
+    if (PathIsRegularFile(CLOUD_VERSION_FILE_PATH)) {
+        CM_LOG_D("cloud version file already present");
+        return CM_SUCCESS;
     }
+    /* a fresh version starts at "0", written atomically ("<path>.tmp"
+     * then rename); the forceCheck directory is the init jobs' to
+     * create, so a missing directory fails the prepare and the next SA
+     * start retries the round */
+    int32_t ret = WriteFileAtomic(CLOUD_VERSION_FILE_PATH, "0", S_IRUSR | S_IWUSR);
+    if (ret != CM_SUCCESS) {
+        return ret;
+    }
+    CM_LOG_I("created the cloud version file");
+    return CM_SUCCESS;
 }
 
-int32_t CmCloudStoreSelfHealPreset(void)
-{
-    /* item 1 of 3: the forceCheck directory at 0701, the mode the service
-     * cfg mkdirs it with; the cfg is the primary source and this is the
-     * fresh-boot fallback, the same self-healing mkdir the engine does */
-    if (!PathIsDir(FORCE_CHECK_POLICY_DIR)) {
-        if (mkdir(FORCE_CHECK_POLICY_DIR, S_IRWXU | S_IXOTH) == 0) {
-            CM_LOG_I("self-heal created the forceCheck dir");
-        } else if (!PathIsDir(FORCE_CHECK_POLICY_DIR)) {
-            /* a racing creator may have made it between the two checks */
-            CM_LOG_E("mkdir forceCheck dir failed, errno = 0x%x", errno);
-            LogForceCheckAncestors();
-            return CMR_ERROR;
-        }
-    }
-
-    int32_t ret = CM_SUCCESS;
-    do {
-        /* item 2 of 3: a fresh version counter at 0; an existing one is
-         * never rewritten, so a synced device keeps its version */
-        if (!PathIsRegularFile(CLOUD_VERSION_FILE_PATH)) {
-            ret = WriteFileAtomic(CLOUD_VERSION_FILE_PATH, "0", S_IRUSR | S_IWUSR);
-            if (ret != CM_SUCCESS) {
-                break;
-            }
-            CM_LOG_I("self-heal created the cloud version file");
-        } else {
-            CM_LOG_D("cloud version file already present");
-        }
-        /* item 3 of 3: the preset policy lines; an existing file -- the
-         * preset or an already published sync -- is never overwritten */
-        if (!PathIsRegularFile(CLOUD_POLICY_FILE_PATH)) {
-            ret = WriteFileAtomic(CLOUD_POLICY_FILE_PATH,
-                std::string(CM_CLOUD_POLICY_PRESET_LINE_1) + CM_CLOUD_POLICY_PRESET_LINE_2,
-                S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
-            if (ret != CM_SUCCESS) {
-                break;
-            }
-            CM_LOG_I("self-heal created the preset cloud policy file");
-        } else {
-            CM_LOG_D("cloud policy file already present");
-        }
-    } while (0);
-    return ret;
-}
-
-int32_t CmCloudStoreReadVersion(uint64_t &version)
+int32_t CmCloudStoreReadVersion(std::string &version)
 {
     /* assigned on every path: the caller can read it without checking */
-    version = 0;
+    version = "0";
     FILE *fp = fopen(CLOUD_VERSION_FILE_PATH, "rb");
     if (fp == nullptr) {
-        /* fail-open: a missing or unreadable store reads as version 0 so
-         * the sync keeps gating and the next round re-downloads */
+        /* fail-open: a missing or unreadable store reads as version "0"
+         * so the sync keeps gating and the next round re-downloads */
         CM_LOG_D("cloud version file missing or unreadable, errno = 0x%x", errno);
         return CM_SUCCESS;
     }
-    char buf[VERSION_READ_MAX_LEN + 1] = {0};
+    /* one byte past the bound: a file that fills the buffer completely
+     * is oversized by definition, the same bound the settings parse
+     * enforces on the cloud value */
+    char buf[CM_CLOUD_VERSION_MAX_LEN + 1] = {0};
     size_t readLen = fread(buf, 1, sizeof(buf), fp);
     bool readFailed = (ferror(fp) != 0);
     (void)fclose(fp);
@@ -283,19 +213,23 @@ int32_t CmCloudStoreReadVersion(uint64_t &version)
         CM_LOG_W("cloud version file is oversized");
         return CM_SUCCESS;
     }
-    buf[readLen] = '\0';
-    if (!ParseVersionContent(buf, version)) {
+    if (!ParseVersionContent(buf, readLen, version)) {
         CM_LOG_W("malformed cloud version file content");
         return CM_SUCCESS;
     }
     return CM_SUCCESS;
 }
 
-int32_t CmCloudStoreWriteVersion(uint64_t version)
+int32_t CmCloudStoreWriteVersion(const std::string &version)
 {
-    /* pure decimal digits, no trailing newline: exactly what the read side
-     * accepts as fully consumed */
-    return WriteFileAtomic(CLOUD_VERSION_FILE_PATH, std::to_string(version), S_IRUSR | S_IWUSR);
+    /* the exact bytes are the sync identity: a leading zero or a length
+     * change is information, never formatting. The one shared
+     * version-string contract decides what lands on disk, so the read
+     * side accepts back exactly what a write stores */
+    if (!CmCloudVersionStringIsValid(version)) {
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    return WriteFileAtomic(CLOUD_VERSION_FILE_PATH, version, S_IRUSR | S_IWUSR);
 }
 
 int32_t CmCloudStorePrepareTmpDir(void)

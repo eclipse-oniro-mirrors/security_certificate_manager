@@ -127,7 +127,7 @@ int32_t QuerySettingValue(std::string &value)
 }
 } // namespace
 
-int32_t CmCloudQuerySettingVersion(uint64_t &versionOut)
+int32_t CmCloudQuerySettingVersion(std::string &versionOut)
 {
     std::string value = "";
     int32_t ret = QuerySettingValue(value);
@@ -141,7 +141,8 @@ int32_t CmCloudQuerySettingVersion(uint64_t &versionOut)
         CM_LOG_E("cloud setting value parse failed, ret = %d", ret);
         return ret;
     }
-    CM_LOG_I("cloud setting version queried, version = %llu",
-        static_cast<unsigned long long>(versionOut));
+    /* the version string is charset-bounded by the parse: printable
+     * ASCII only, so it cannot smuggle anything into the log line */
+    CM_LOG_I("cloud setting version queried, version = %s", versionOut.c_str());
     return CM_SUCCESS;
 }

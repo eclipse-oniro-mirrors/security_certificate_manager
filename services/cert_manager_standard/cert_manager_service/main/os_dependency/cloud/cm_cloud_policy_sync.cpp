@@ -86,12 +86,12 @@ int32_t FetchAndExtractCloudPolicy(void)
 
 /*
  * Publish the staged member into the forceCheck directory under the
- * scene's published file name and mode, then advance the version
- * counter only after the file replacement: any failure above leaves the
- * old version in place, so the next SA start re-runs the round against
+ * scene's published file name and mode, then store the version string
+ * only after the file replacement: any failure above leaves the old
+ * version in place, so the next SA start re-runs the round against
  * the same cloud version (idempotent convergence). CMR codes only.
  */
-int32_t PublishCloudPolicy(uint64_t cloudVersion)
+int32_t PublishCloudPolicy(const std::string &cloudVersion)
 {
     const std::string stagedMember =
         std::string(CmCloudStoreTmpDirPath()) + "/" + CLOUD_POLICY_SCENE.zipMember;
@@ -167,36 +167,37 @@ void CmCloudPolicySyncTask(void)
     /* every failure below ends the round quietly: no fault reporting,
      * no retry, the next SA start walks the whole round again */
 
-    /* the forceCheck directory must exist before anything inside it is
-     * read or written; the preset self-heal itself never publishes the
-     * update event, the preset is not a policy change */
-    if (CmCloudStoreSelfHealPreset() != CM_SUCCESS) {
-        CM_LOG_E("cloud policy preset self-heal failed");
+    /* the store seeding -- the forceCheck directory and the preset
+     * policy file -- belongs to the init boot jobs of the service cfg;
+     * the round prepares only its own version counter, and a failure
+     * ends it quietly with nothing published yet */
+    if (CmCloudStorePrepareVersionFile() != CM_SUCCESS) {
+        CM_LOG_E("prepare cloud version file failed");
         return;
     }
 
-    uint64_t localVersion = 0;
+    std::string localVersion = "0";
     /* ReadVersion never fails: a missing, empty or malformed version.cfg
-     * reads as 0 and keeps the gate honest, and the hard IO problems
+     * reads as "0" and keeps the gate honest, and the hard IO problems
      * surface at write/publish time, so there is no defensive branch */
     (void)CmCloudStoreReadVersion(localVersion);
 
-    uint64_t cloudVersion = 0;
+    std::string cloudVersion = "";
     int32_t ret = CmCloudQuerySettingVersion(cloudVersion);
     if (ret != CM_SUCCESS) {
         /* fail-closed and quiet: no settings row (yet) means no cloud
          * push to apply, not a fault */
-        CM_LOG_I("no cloud policy version to sync, ret = %d, local version = %llu",
-            ret, static_cast<unsigned long long>(localVersion));
+        CM_LOG_I("no cloud policy version to sync, ret = %d, local version = %s",
+            ret, localVersion.c_str());
         return;
     }
 
     if (!CmCloudVersionNeedsSync(cloudVersion, localVersion)) {
-        /* the steady state: the published policy already holds the
-         * advertised version (equal) or the push is stale (rollback) */
-        CM_LOG_I("cloud policy already up to date, cloud version = %llu, local version = %llu",
-            static_cast<unsigned long long>(cloudVersion),
-            static_cast<unsigned long long>(localVersion));
+        /* the steady state or a cloud rollback: the published policy
+         * holds the advertised version or orders above it, so the
+         * local policy stays */
+        CM_LOG_I("cloud policy already up to date, cloud version = %s, local version = %s",
+            cloudVersion.c_str(), localVersion.c_str());
         return;
     }
 
