@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -87,6 +87,20 @@ int32_t CmInstallUserCert(const struct CmContext *context, const struct CmBlob *
 
 int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmBlob *userCert,
     const struct CmBlob *certAlias, const uint32_t status, struct CmBlob *certUri);
+
+/*
+ * Acquire/release the lock that serializes multi-step user-cert state
+ * transitions: the install transaction of CmInstallUserCert (duplicate
+ * check -> file write -> rdb row -> backup/config) and the user-ca bulk
+ * destruction run by the user removed event handler in CmDeleteProcessInfo.
+ * Without it the event subscriber thread can interleave an in-flight
+ * install and tear the state: the cert file is removed while its rdb row
+ * is still written afterwards, leaving orphan rows that no later dir
+ * traversal visits again. Leaf lock discipline: hold no other cm engine
+ * lock (g_lock, g_authMgrLock) when taking it.
+ */
+void CmAcquireInstallUserCertLock(void);
+void CmReleaseInstallUserCertLock(void);
 
 int32_t CmUninstallUserCert(const struct CmContext *context, const struct CmBlob *certUri);
 

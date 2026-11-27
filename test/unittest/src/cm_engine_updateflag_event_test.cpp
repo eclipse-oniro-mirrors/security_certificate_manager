@@ -17,10 +17,12 @@
 
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <dirent.h>
 #include <ftw.h>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -633,6 +635,101 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoUser_001, TestSize.Le
     (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
     ASSERT_EQ(QueryCertProperty(priUri.c_str(), &prop), CM_SUCCESS);
     EXPECT_STRNE(prop.uri, "");
+}
+
+/* Round-robin installs over the subjects, like an ipc worker hammering the
+ * store while the user removed event thread keeps cleaning it up; the
+ * per-call results are irrelevant, only the post-quiesce state matters. */
+static void RaceInstallUserCerts(const struct CmContext *context, const struct CmBlob *certSources,
+    uint32_t subjectNum, const struct CmBlob *certAlias)
+{
+    if (subjectNum == 0) {
+        return;
+    }
+    constexpr int32_t INSTALL_ROUNDS = 90;
+    for (int32_t round = 0; round < INSTALL_ROUNDS; ++round) {
+        uint8_t raceUriBuf[MAX_LEN_URI] = { 0 };
+        struct CmBlob raceUri = { sizeof(raceUriBuf), raceUriBuf };
+        (void)CmInstallUserCert(context, &certSources[round % subjectNum], certAlias, 0, &raceUri);
+    }
+}
+
+/* A torn install whose cert file the cleanup already removed leaves an rdb
+ * row that no later dir traversal will ever visit again: none of the uris
+ * may survive the quiescing cleanup. */
+static void VerifyNoOrphanRdbRows(const std::vector<std::string> &uris)
+{
+    for (const auto &uri : uris) {
+        struct CertProperty prop;
+        (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
+        ASSERT_EQ(QueryCertProperty(uri.c_str(), &prop), CM_SUCCESS);
+        EXPECT_STREQ(prop.uri, "") << "orphan rdb row survived the user removal cleanup: " << uri;
+    }
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoConcurrent_001
+ * @tc.desc: a user removed cleanup racing an in-flight user cert install
+ *           must not tear the store state; after a quiescing cleanup no
+ *           orphan rdb row and no store residue of the user may survive.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoConcurrent_001, TestSize.Level0)
+{
+    const struct CmContext installCtx = BuildContext(TEST_UE_USER, TEST_UE_UID);
+    /* six distinct subjects: a torn install of one subject is not healed by
+     * installs of the other subjects, so every subject is one independent
+     * chance for the unsynchronized interleaving to leave state behind */
+    struct CmBlob certSources[] = {
+        { sizeof(g_certData01), const_cast<uint8_t *>(g_certData01) },
+        { sizeof(g_certData02), const_cast<uint8_t *>(g_certData02) },
+        { sizeof(g_certData03), const_cast<uint8_t *>(g_certData03) },
+        { sizeof(g_certData05), const_cast<uint8_t *>(g_certData05) },
+        { strlen(g_certData06) + 1, reinterpret_cast<uint8_t *>(g_certData06) },
+        { sizeof(g_certData07), const_cast<uint8_t *>(g_certData07) },
+    };
+    constexpr uint32_t SUBJECT_NUM = sizeof(certSources) / sizeof(certSources[0]);
+    uint8_t aliasData[] = "";
+    struct CmBlob emptyAlias = { sizeof(aliasData), aliasData };
+
+    /* one synchronous pass over every subject first: it warms up the store
+     * trees and yields the uri every later round of that subject reuses */
+    std::vector<std::string> uris;
+    for (uint32_t subject = 0; subject < SUBJECT_NUM; ++subject) {
+        uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+        struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
+        ASSERT_EQ(CmInstallUserCert(&installCtx, &certSources[subject], &emptyAlias, 0, &certUri), CM_SUCCESS)
+            << "warm up install failed for subject " << subject;
+        uris.emplace_back(reinterpret_cast<char *>(uriBuf));
+        TrackRdbUri(uris.back());
+    }
+
+    /* the install thread and the user removed event thread interleave like
+     * an ipc worker against the common event subscriber */
+    std::atomic<bool> installDone = false;
+    std::thread installer([&installCtx, &certSources, &emptyAlias, &installDone]() {
+        RaceInstallUserCerts(&installCtx, certSources, SUBJECT_NUM, &emptyAlias);
+        installDone = true;
+    });
+    const struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    std::thread eventLoop([&userEvent, &installDone]() {
+        while (!installDone.load()) {
+            (void)CmDeleteProcessInfo(&userEvent);
+        }
+    });
+    installer.join();
+    eventLoop.join();
+
+    /* quiesce with both threads joined: whatever survived the race, one
+     * final cleanup must be able to remove it completely */
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+    VerifyNoOrphanRdbRows(uris);
+
+    /* no cert file, backup or config residue of the removed user survives */
+    EXPECT_NE(CmIsDirExist((std::string(USER_CA_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+    EXPECT_NE(CmIsDirExist((std::string(CERT_BACKUP_CONFIG_ROOT_DIR) + "/" + std::to_string(TEST_UE_USER)).c_str()),
+        CMR_OK);
+    EXPECT_NE(CmIsDirExist((std::string(CERT_BACKUP_ROOT_DIR) + "/" + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
 }
 
 /**

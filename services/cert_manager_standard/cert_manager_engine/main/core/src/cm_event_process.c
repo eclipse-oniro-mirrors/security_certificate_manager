@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2021-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -24,6 +24,7 @@
 #include "cert_manager_auth_mgr.h"
 #include "cert_manager_file_operator.h"
 #include "cert_manager_key_operation.h"
+#include "cert_manager_service.h"
 #include "cert_manager_session_mgr.h"
 #include "cert_manager_status.h"
 #include "cert_manager_storage.h"
@@ -490,6 +491,12 @@ int32_t CmDeleteProcessInfo(const struct CmContext *context)
 
     int32_t ret = CM_SUCCESS;
     if (context->uid == INVALID_VALUE) { // user delete event
+        /* Hold the user-cert transaction lock while destroying user-ca
+         * files, rdb rows and backup/config: an install running on an ipc
+         * worker must not interleave, or it re-creates parts of the state
+         * (rdb row, backup config) for a cert file just removed, and the
+         * orphan row is never visited by a dir traversal again. */
+        CmAcquireInstallUserCertLock();
         /* Delete user ca */
         ret = CmTraversalDir(context, USER_CA_STORE, CM_USER_TRUSTED_STORE);
         if (ret != CM_SUCCESS) {
@@ -501,6 +508,7 @@ int32_t CmDeleteProcessInfo(const struct CmContext *context)
         if (ret != CM_SUCCESS) {
             CM_LOG_E("Delete user ca backup and config file failed");
         }
+        CmReleaseInstallUserCertLock();
     }
 
     /* Delete private credentail */
