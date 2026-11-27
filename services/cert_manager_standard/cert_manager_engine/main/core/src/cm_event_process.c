@@ -71,6 +71,14 @@ static int32_t CmTraversalDirActionCredential(const char *filePath, const char *
         CM_LOG_I("Traversal dir level is ERROR_LEVEL, change to default level el1");
     }
 
+    /* the rdb row must not outlive its file: delete it together with the
+     * file, or a recycled user id inherits the stale row and its storage
+     * level on the next install; keep deleting the key on a row failure */
+    ret = DeleteCertProperty(fileName);
+    if (ret != CM_SUCCESS) { /* only record logs */
+        CM_LOG_E("delete app cert property failed, ret: %d", ret);
+    }
+
     ret = CmKeyOpDeleteKey(&keyUri, level);
     if (ret != CM_SUCCESS) { /* ignore the return of delete key */
         CM_LOG_E("App key delete failed ret: %d", ret);
@@ -511,6 +519,12 @@ int32_t CmDeleteProcessInfo(const struct CmContext *context)
         CmReleaseUserCertStoreLock();
     }
 
+    /* Hold the app-credential transaction lock while destroying credential
+     * files, rdb rows and huks keys: an install running on an ipc worker
+     * must not interleave, or it re-creates parts of the state (cert file,
+     * rdb row, huks key) for a credential just removed, and the orphan
+     * row is never visited by a dir traversal again. */
+    CmAcquireAppCertStoreLock();
     /* Delete private credentail */
     ret = CmTraversalDir(context, PRI_CREDNTIAL_STORE, CM_PRI_CREDENTIAL_STORE);
     if (ret != CM_SUCCESS) {
@@ -528,6 +542,7 @@ int32_t CmDeleteProcessInfo(const struct CmContext *context)
     if (ret != CM_SUCCESS) {
         CM_LOG_E("CmDeleteSystemCredential failed");
     }
+    CmReleaseAppCertStoreLock();
 
     return ret;
 }

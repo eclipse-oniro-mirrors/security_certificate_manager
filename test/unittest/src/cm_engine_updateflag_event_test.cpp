@@ -63,8 +63,8 @@ const std::vector<std::string> NEEDED_ROOTS = {
 };
 std::vector<std::string> g_createdRoots;
 
-/* rdb rows created directly by the cases below; the event cleanup only
- * removes rows of user ca certificates, so the rest is deleted here */
+/* rdb rows created directly by the cases below; the teardown deletes them
+ * so that a failing case cannot leak rows into the next one */
 std::vector<std::string> g_trackedUris;
 
 /* snapshot of the global update.flag state, restored after every case */
@@ -606,7 +606,7 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoUser_001, TestSize.Le
     ASSERT_EQ(QueryCertProperty(caUri.c_str(), &prop), CM_SUCCESS);
     EXPECT_STRNE(prop.uri, "");
 
-    /* private credential with a property row; the event cleanup keeps its row */
+    /* private credential with a property row; the event cleanup removes file and row together */
     const std::string priUri = "oh:t=ak;o=EngineEvPri;u=8899;a=889901";
     const std::string priUidDir = MakeStoreUidDir(PRI_CREDNTIAL_STORE, TEST_UE_USER, TEST_UE_UID);
     ASSERT_EQ(CmFileWrite(priUidDir.c_str(), priUri.c_str(), 0, pemData, strlen(g_certData06)), CMR_OK);
@@ -642,10 +642,10 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoUser_001, TestSize.Le
     EXPECT_NE(CmIsDirExist((std::string(CREDNTIAL_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
     EXPECT_NE(CmIsDirExist((std::string(SYS_CREDNTIAL_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
 
-    /* the private credential row outlives the event cleanup and is removed by TearDown */
+    /* the private credential row is deleted together with its file */
     (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
     ASSERT_EQ(QueryCertProperty(priUri.c_str(), &prop), CM_SUCCESS);
-    EXPECT_STRNE(prop.uri, "");
+    EXPECT_STREQ(prop.uri, "");
 }
 
 /* Round-robin installs over the subjects, like an ipc worker hammering the
@@ -831,6 +831,112 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineUninstallUserCertConcurrent_001, TestS
         std::to_string(TEST_UE_USER)), 0);
     EXPECT_EQ(CountRegularFilesOrNone(std::string(CERT_BACKUP_ROOT_DIR) + "/" +
         std::to_string(TEST_UE_USER)), 0);
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoAppCertCleanup_001
+ * @tc.desc: the user removed event deletes the credential rdb rows together
+ *           with their files and huks keys in all three credential stores;
+ *           a row must not outlive its file.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoAppCertCleanup_001, TestSize.Level0)
+{
+    const struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
+    const uint8_t *pemData = reinterpret_cast<const uint8_t *>(g_certData06);
+    const uint32_t pemLen = strlen(g_certData06);
+
+    /* file + row pairs in every credential store, the way an install leaves
+     * them behind (the huks key itself is not needed for the check) */
+    const std::string priUri = "oh:t=ak;o=EvCleanupPri;u=8899;a=889901";
+    const std::string pubUri = "oh:t=ak;o=EvCleanupPub;u=8899;a=889901";
+    const std::string sysUri = "oh:t=sk;o=EvCleanupSys;u=8899;a=889901";
+    const std::string priDir = MakeStoreUidDir(PRI_CREDNTIAL_STORE, TEST_UE_USER, TEST_UE_UID);
+    const std::string pubDir = MakeStoreUidDir(CREDNTIAL_STORE, TEST_UE_USER, TEST_UE_UID);
+    const std::string sysDir = MakeStoreUidDir(SYS_CREDNTIAL_STORE, TEST_UE_USER, TEST_UE_UID);
+    ASSERT_EQ(CmFileWrite(priDir.c_str(), priUri.c_str(), 0, pemData, pemLen), CMR_OK);
+    ASSERT_EQ(CmFileWrite(pubDir.c_str(), pubUri.c_str(), 0, pemData, pemLen), CMR_OK);
+    ASSERT_EQ(CmFileWrite(sysDir.c_str(), sysUri.c_str(), 0, pemData, pemLen), CMR_OK);
+    ASSERT_EQ(InsertCertRow(&context, priUri, "EvCleanupPri", CM_PRI_CREDENTIAL_STORE,
+        CM_AUTH_STORAGE_LEVEL_EL1), CM_SUCCESS);
+    ASSERT_EQ(InsertCertRow(&context, pubUri, "EvCleanupPub", CM_CREDENTIAL_STORE,
+        CM_AUTH_STORAGE_LEVEL_EL2), CM_SUCCESS);
+    ASSERT_EQ(InsertCertRow(&context, sysUri, "EvCleanupSys", CM_SYS_CREDENTIAL_STORE,
+        CM_AUTH_STORAGE_LEVEL_EL1), CM_SUCCESS);
+    TrackRdbUri(priUri);
+    TrackRdbUri(pubUri);
+    TrackRdbUri(sysUri);
+
+    /* the user removed event uses the invalid uid marker */
+    struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+
+    /* the credential files are gone ... */
+    EXPECT_NE(CmIsFileExist(priDir.c_str(), priUri.c_str()), CMR_OK);
+    EXPECT_NE(CmIsFileExist(pubDir.c_str(), pubUri.c_str()), CMR_OK);
+    EXPECT_NE(CmIsFileExist(sysDir.c_str(), sysUri.c_str()), CMR_OK);
+    /* ... and no rdb row outlives its file */
+    VerifyNoOrphanRdbRows({ priUri, pubUri, sysUri });
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoAppCertConcurrent_001
+ * @tc.desc: a user removed cleanup racing an in-flight credential install
+ *           must not tear the credential store state; after a quiescing
+ *           cleanup neither a cert subtree nor an rdb row of the removed
+ *           user may survive.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoAppCertConcurrent_001, TestSize.Level0)
+{
+    MockHapToken mockHap;
+    struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
+    uint8_t probeBuf[MAX_LEN_URI] = { 0 };
+    struct CmBlob probeUri = { sizeof(probeBuf), probeBuf };
+
+    /* the whole case needs a working huks (the install imports the key
+     * first); probe once and skip cleanly where huks is unavailable */
+    if (InstallPublicCredential("EngineEvRaceProbe", &context, &probeUri) != CM_SUCCESS) {
+        GTEST_SKIP() << "huks credential install unavailable on this environment";
+    }
+
+    const std::vector<std::string> aliases = {
+        "EngineEvRaceCred0", "EngineEvRaceCred1", "EngineEvRaceCred2",
+        "EngineEvRaceCred3", "EngineEvRaceCred4", "EngineEvRaceCred5",
+    };
+    std::vector<std::string> credUris(aliases.size());
+    std::atomic<bool> installDone = false;
+    std::thread installer([&context, &aliases, &credUris, &installDone]() {
+        constexpr int32_t INSTALL_ROUNDS = 90;
+        for (int32_t round = 0; round < INSTALL_ROUNDS; ++round) {
+            const uint32_t slot = round % aliases.size();
+            uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+            struct CmBlob keyUri = { sizeof(uriBuf), uriBuf };
+            if (InstallPublicCredential(aliases[slot], &context, &keyUri) == CM_SUCCESS) {
+                credUris[slot] = std::string(reinterpret_cast<char *>(uriBuf));
+            }
+        }
+        installDone = true;
+    });
+    const struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    std::thread eventLoop([&userEvent, &installDone]() {
+        while (!installDone.load()) {
+            (void)CmDeleteProcessInfo(&userEvent);
+        }
+    });
+    installer.join();
+    eventLoop.join();
+
+    /* quiesce with both threads joined */
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+
+    /* no credential subtree of the removed user survives */
+    EXPECT_NE(CmIsDirExist((std::string(PRI_CREDNTIAL_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+    EXPECT_NE(CmIsDirExist((std::string(CREDNTIAL_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+    EXPECT_NE(CmIsDirExist((std::string(SYS_CREDNTIAL_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+    /* and no credential rdb row either */
+    credUris.emplace_back(reinterpret_cast<char *>(probeBuf));
+    VerifyNoOrphanRdbRows(credUris);
 }
 
 /**

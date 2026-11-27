@@ -76,6 +76,29 @@ void CmReleaseUserCertStoreLock(void)
     pthread_mutex_unlock(&g_userCertStoreLock);
 }
 
+/* Serializes multi-step app-credential state transitions: the install
+ * transaction behind CmServicInstallAppCert (huks import -> cert file ->
+ * rdb row), the uninstall transactions behind CmServiceRemoveAppCert and
+ * CmServiceRemoveAllAppCert (auth list -> huks key -> cert file -> rdb
+ * row) and the credential destruction in CmDeleteProcessInfo. Without
+ * it the event subscriber thread interleaves an in-flight install and
+ * leaves orphan rdb rows for a removed user, or an install lands
+ * mid-destruction and re-creates a credential file and huks key the
+ * event just deleted. The guarded regions call huks and may take
+ * g_authMgrLock (one-way nesting); the user-cert store lock and this
+ * lock are never held together. */
+static pthread_mutex_t g_appCertStoreLock = PTHREAD_MUTEX_INITIALIZER;
+
+void CmAcquireAppCertStoreLock(void)
+{
+    pthread_mutex_lock(&g_appCertStoreLock);
+}
+
+void CmReleaseAppCertStoreLock(void)
+{
+    pthread_mutex_unlock(&g_appCertStoreLock);
+}
+
 static int32_t CheckPermission(bool needPriPermission, bool needCommonPermission)
 {
     if (needPriPermission) {
@@ -107,10 +130,43 @@ int32_t CmServicInstallAppCert(struct CmContext *context, const struct CmAppCert
         return ret;
     }
 
+    /* The huks import, cert file write and rdb row insert must be one
+     * atomic step per caller: hold the app-cert store lock across the
+     * whole transaction so the event cleanup cannot interleave. */
+    CmAcquireAppCertStoreLock();
     ret = CmInstallAppCertPro(context, certParam, keyUri);
+    CmReleaseAppCertStoreLock();
     if (ret != CM_SUCCESS) {
         CM_LOG_E("CmInstallAppCert fail, ret = %d", ret);
         return ret;
+    }
+    return ret;
+}
+
+int32_t CmServiceRemoveAppCert(const struct CmContext *context, const struct CmBlob *keyUri, uint32_t store)
+{
+    /* The auth list cleanup, huks key deletion, cert file removal and
+     * rdb row deletion must be one atomic step per caller: hold the
+     * app-cert store lock across the whole transaction so a concurrent
+     * install or event cleanup cannot interleave. */
+    CmAcquireAppCertStoreLock();
+    int32_t ret = CmRemoveAppCert(context, keyUri, store);
+    CmReleaseAppCertStoreLock();
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("CmRemoveAppCert fail, ret = %d", ret);
+    }
+    return ret;
+}
+
+int32_t CmServiceRemoveAllAppCert(const struct CmContext *context)
+{
+    /* Same transaction shape as CmServiceRemoveAppCert, for every
+     * credential of the caller at once. */
+    CmAcquireAppCertStoreLock();
+    int32_t ret = CmRemoveAllAppCert(context);
+    CmReleaseAppCertStoreLock();
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("CmRemoveAllAppCert fail, ret = %d", ret);
     }
     return ret;
 }

@@ -50,6 +50,11 @@ struct UpdateUserCertProperty {
 int32_t CmServicInstallAppCert(
     struct CmContext *context, const struct CmAppCertParam *certParam, struct CmBlob *keyUri);
 
+int32_t CmServiceRemoveAppCert(const struct CmContext *context, const struct CmBlob *keyUri,
+    uint32_t store);
+
+int32_t CmServiceRemoveAllAppCert(const struct CmContext *context);
+
 int32_t CmServiceGetAppCert(const struct CmContext *context, uint32_t store,
     struct CmBlob *keyUri, struct CmBlob *certBlob);
 
@@ -103,6 +108,23 @@ int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmB
  */
 void CmAcquireUserCertStoreLock(void);
 void CmReleaseUserCertStoreLock(void);
+
+/*
+ * Acquire/release the lock that serializes multi-step app-credential
+ * state transitions: the install transaction behind CmServicInstallAppCert
+ * (huks import -> cert file -> rdb row), the uninstall transactions behind
+ * CmServiceRemoveAppCert/CmServiceRemoveAllAppCert (auth list -> huks key
+ * -> cert file -> rdb row) and the credential destruction of the
+ * user removed / package removed branches of CmDeleteProcessInfo. Without
+ * it an event subscriber thread interleaves an in-flight install and
+ * leaves orphan rdb rows for a removed user, or an install lands
+ * mid-destruction and re-creates a credential file and huks key the event
+ * just deleted. The guarded regions call huks and may take g_authMgrLock
+ * (one-way nesting); never take this lock while holding the user-cert
+ * store lock and vice versa.
+ */
+void CmAcquireAppCertStoreLock(void);
+void CmReleaseAppCertStoreLock(void);
 
 int32_t CmUninstallUserCert(const struct CmContext *context, const struct CmBlob *certUri);
 
