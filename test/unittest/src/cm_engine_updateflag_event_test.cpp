@@ -170,6 +170,17 @@ int CountRegularFiles(const std::string &dir)
     return count;
 }
 
+/* regular file count that tolerates an absent directory: the event
+ * cleanup only promises to remove the data itself, empty directory
+ * shells may remain */
+int CountRegularFilesOrNone(const std::string &dir)
+{
+    if (CmIsDirExist(dir.c_str()) != CMR_OK) {
+        return 0;
+    }
+    return CountRegularFiles(dir);
+}
+
 void CreateEmptyFile(const std::string &path)
 {
     FILE *fp = fopen(path.c_str(), "w");
@@ -730,6 +741,96 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoConcurrent_001, TestS
     EXPECT_NE(CmIsDirExist((std::string(CERT_BACKUP_CONFIG_ROOT_DIR) + "/" + std::to_string(TEST_UE_USER)).c_str()),
         CMR_OK);
     EXPECT_NE(CmIsDirExist((std::string(CERT_BACKUP_ROOT_DIR) + "/" + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+}
+
+/**
+ * @tc.name: CmEngineUninstallUserCertConcurrent_001
+ * @tc.desc: bulk uninstalls racing in-flight installs of the same subjects
+ *           must not tear the store: the bulk uninstall deletes rdb rows
+ *           only for the files its directory snapshot saw, so an install
+ *           landing mid-uninstall leaves an orphan row that neither a
+ *           later bulk uninstall nor the event cleanup ever visits again.
+ *           (the single-removal variant of the same race only produces
+ *           transient tears: its row-delete-first policy cleans orphan
+ *           rows itself, so the persistent shape is the bulk one.)
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineUninstallUserCertConcurrent_001, TestSize.Level0)
+{
+    const struct CmContext storeCtx = BuildContext(TEST_UE_USER, TEST_UE_UID);
+    /* six distinct subjects: every subject is one independent chance for
+     * the unsynchronized interleaving to leave torn state behind */
+    struct CmBlob certSources[] = {
+        { sizeof(g_certData01), const_cast<uint8_t *>(g_certData01) },
+        { sizeof(g_certData02), const_cast<uint8_t *>(g_certData02) },
+        { sizeof(g_certData03), const_cast<uint8_t *>(g_certData03) },
+        { sizeof(g_certData05), const_cast<uint8_t *>(g_certData05) },
+        { strlen(g_certData06) + 1, reinterpret_cast<uint8_t *>(g_certData06) },
+        { sizeof(g_certData07), const_cast<uint8_t *>(g_certData07) },
+    };
+    constexpr uint32_t SUBJECT_NUM = sizeof(certSources) / sizeof(certSources[0]);
+    uint8_t aliasData[] = "";
+    struct CmBlob emptyAlias = { sizeof(aliasData), aliasData };
+
+    /* warm-up pass: learn the deterministic uri of every subject */
+    std::vector<std::string> uris;
+    for (uint32_t subject = 0; subject < SUBJECT_NUM; ++subject) {
+        uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+        struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
+        ASSERT_EQ(CmInstallUserCert(&storeCtx, &certSources[subject], &emptyAlias, 0, &certUri), CM_SUCCESS)
+            << "warm up install failed for subject " << subject;
+        uris.emplace_back(reinterpret_cast<char *>(uriBuf));
+        TrackRdbUri(uris.back());
+    }
+
+    std::atomic<bool> installDone = false;
+    constexpr int32_t INSTALL_ROUNDS = 90;
+    std::thread installer([&storeCtx, &certSources, &emptyAlias, &installDone]() {
+        for (int32_t round = 0; round < INSTALL_ROUNDS; ++round) {
+            for (uint32_t subject = 0; subject < SUBJECT_NUM; ++subject) {
+                uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+                struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
+                (void)CmInstallUserCert(&storeCtx, &certSources[subject], &emptyAlias, 0, &certUri);
+            }
+        }
+        installDone = true;
+    });
+    std::thread uninstaller([&storeCtx, &installDone]() {
+        while (!installDone.load()) {
+            (void)CmUninstallAllUserCert(&storeCtx);
+        }
+    });
+    installer.join();
+    uninstaller.join();
+
+    /* at rest every uri is either fully installed or fully removed: a row
+     * without its file or a file without its row is a torn interleave */
+    const std::string uidDir = std::string(USER_CA_STORE) + std::to_string(TEST_UE_USER) + "/" +
+        std::to_string(TEST_UE_UID);
+    for (const auto &uri : uris) {
+        struct CertProperty prop;
+        (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
+        ASSERT_EQ(QueryCertProperty(uri.c_str(), &prop), CM_SUCCESS);
+        const bool rowPresent = (strcmp(prop.uri, "") != 0);
+        const bool filePresent = (CmIsFileExist(uidDir.c_str(), uri.c_str()) == CMR_OK);
+        EXPECT_EQ(rowPresent, filePresent) << "torn state for " << uri;
+    }
+
+    /* quiesce with both threads joined: the event cleanup walks the
+     * directory tree, so an orphan row that no file points to anymore is
+     * never visited and must be caught by the row check below */
+    const struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+    VerifyNoOrphanRdbRows(uris);
+
+    /* no cert file, backup config or backup data of the user survives the
+     * cleanup; empty directory shells may remain - the event cleanup only
+     * promises to remove the data itself */
+    EXPECT_EQ(CountRegularFilesOrNone(std::string(USER_CA_STORE) + std::to_string(TEST_UE_USER)), 0);
+    EXPECT_EQ(CountRegularFilesOrNone(std::string(CERT_BACKUP_CONFIG_ROOT_DIR) + "/" +
+        std::to_string(TEST_UE_USER)), 0);
+    EXPECT_EQ(CountRegularFilesOrNone(std::string(CERT_BACKUP_ROOT_DIR) + "/" +
+        std::to_string(TEST_UE_USER)), 0);
 }
 
 /**

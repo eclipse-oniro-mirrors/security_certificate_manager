@@ -91,16 +91,18 @@ int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmB
 /*
  * Acquire/release the lock that serializes multi-step user-cert state
  * transitions: the install transaction of CmInstallUserCert (duplicate
- * check -> file write -> rdb row -> backup/config) and the user-ca bulk
- * destruction run by the user removed event handler in CmDeleteProcessInfo.
- * Without it the event subscriber thread can interleave an in-flight
- * install and tear the state: the cert file is removed while its rdb row
- * is still written afterwards, leaving orphan rows that no later dir
- * traversal visits again. Leaf lock discipline: hold no other cm engine
- * lock (g_lock, g_authMgrLock) when taking it.
+ * check -> file write -> rdb row -> backup/config), the uninstall
+ * transactions of CmUninstallUserCert/CmUninstallAllUserCert (rdb row ->
+ * cert file -> backup/config) and the user-ca bulk destruction run by the
+ * user removed event handler in CmDeleteProcessInfo. Without it
+ * concurrent callers interleave in-flight transactions and tear the
+ * state: the cert file is removed while its rdb row is still written
+ * afterwards, leaving orphan rows that no later dir traversal visits
+ * again. Leaf lock discipline: hold no other cm engine lock (g_lock,
+ * g_authMgrLock) when taking it.
  */
-void CmAcquireInstallUserCertLock(void);
-void CmReleaseInstallUserCertLock(void);
+void CmAcquireUserCertStoreLock(void);
+void CmReleaseUserCertStoreLock(void);
 
 int32_t CmUninstallUserCert(const struct CmContext *context, const struct CmBlob *certUri);
 

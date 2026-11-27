@@ -496,7 +496,7 @@ int32_t CmDeleteProcessInfo(const struct CmContext *context)
          * worker must not interleave, or it re-creates parts of the state
          * (rdb row, backup config) for a cert file just removed, and the
          * orphan row is never visited by a dir traversal again. */
-        CmAcquireInstallUserCertLock();
+        CmAcquireUserCertStoreLock();
         /* Delete user ca */
         ret = CmTraversalDir(context, USER_CA_STORE, CM_USER_TRUSTED_STORE);
         if (ret != CM_SUCCESS) {
@@ -508,7 +508,7 @@ int32_t CmDeleteProcessInfo(const struct CmContext *context)
         if (ret != CM_SUCCESS) {
             CM_LOG_E("Delete user ca backup and config file failed");
         }
-        CmReleaseInstallUserCertLock();
+        CmReleaseUserCertStoreLock();
     }
 
     /* Delete private credentail */
