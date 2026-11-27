@@ -71,6 +71,13 @@ static int32_t DeleteFirstAbortableSession(void)
     struct CmSessionNode *sessionNode = NULL;
 
     CM_DLIST_ITER(sessionNode, &g_sessionList) {
+        if (sessionNode->opInProgress) {
+            /* the in flight claim->HUKS op->release transaction owns this
+             * node: evicting it would abort the caller's HUKS operation and
+             * free a handle that HUKS may already hand to another session */
+            CM_LOG_D("session is in use, can not evict");
+            continue;
+        }
         if (sessionNode->abortable) {
             DeleteHuksInitInfo(&(sessionNode->handle));
             RemoveAndFreeSessionNode(&sessionNode);
@@ -253,6 +260,15 @@ static void DeleteSessionNode(enum CmSessionDeleteType deleteType, const struct 
     struct CmSessionNode **nodeSession)
 {
     struct CmSessionNode *node = *nodeSession;
+    if (node->opInProgress) {
+        /* a claimed session is inside its claim->HUKS op->release transaction:
+         * freeing it here would abort the in flight HUKS operation and leave
+         * the released handle free for another session to collide with. The
+         * node is removed by its owner's release, by a later eviction or by
+         * a later cleanup pass once it is no longer in flight. */
+        CM_LOG_E("session is in use, do not delete");
+        return;
+    }
     if (IsNeedDelete(deleteType, info, node)) {
         DeleteHuksInitInfo(&(node->handle));
         RemoveAndFreeSessionNode(nodeSession);
