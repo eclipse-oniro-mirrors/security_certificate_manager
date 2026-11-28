@@ -171,17 +171,6 @@ int CountRegularFiles(const std::string &dir)
     return count;
 }
 
-/* regular file count that tolerates an absent directory: the event
- * cleanup only promises to remove the data itself, empty directory
- * shells may remain */
-int CountRegularFilesOrNone(const std::string &dir)
-{
-    if (CmIsDirExist(dir.c_str()) != CMR_OK) {
-        return 0;
-    }
-    return CountRegularFiles(dir);
-}
-
 void CreateEmptyFile(const std::string &path)
 {
     FILE *fp = fopen(path.c_str(), "w");
@@ -825,13 +814,13 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineUninstallUserCertConcurrent_001, TestS
     VerifyNoOrphanRdbRows(uris);
 
     /* no cert file, backup config or backup data of the user survives the
-     * cleanup; empty directory shells may remain - the event cleanup only
-     * promises to remove the data itself */
-    EXPECT_EQ(CountRegularFilesOrNone(std::string(USER_CA_STORE) + std::to_string(TEST_UE_USER)), 0);
-    EXPECT_EQ(CountRegularFilesOrNone(std::string(CERT_BACKUP_CONFIG_ROOT_DIR) + "/" +
-        std::to_string(TEST_UE_USER)), 0);
-    EXPECT_EQ(CountRegularFilesOrNone(std::string(CERT_BACKUP_ROOT_DIR) + "/" +
-        std::to_string(TEST_UE_USER)), 0);
+     * cleanup: even the directory shells must be gone, the cleanup walks
+     * both sides of the backup pair independently */
+    EXPECT_NE(CmIsDirExist((std::string(USER_CA_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+    EXPECT_NE(CmIsDirExist((std::string(CERT_BACKUP_CONFIG_ROOT_DIR) + "/" +
+        std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+    EXPECT_NE(CmIsDirExist((std::string(CERT_BACKUP_ROOT_DIR) + "/" +
+        std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
 }
 
 /**
@@ -1145,3 +1134,34 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineRemoveAppCertFileFailure_001, TestSize
     ASSERT_EQ(rmdir(filePath.c_str()), 0);
 }
 
+/**
+ * @tc.name: CmEngineDeleteProcessInfoBackupShell_001
+ * @tc.desc: the user removed cleanup must reach the backup side even
+ *           when the config side cannot be fully removed: an un
+ *           removable entry in the config uid directory fails the
+ *           non recursive DirRemove of the config userId directory,
+ *           and the early return skips the backup side, leaving an
+ *           empty backup directory shell behind that nothing else
+ *           ever removes.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoBackupShell_001, TestSize.Level0)
+{
+    /* the config uid directory holds a sub directory: the uid layer
+     * listing only takes regular files, so the stub survives every
+     * removal and the config side directories cannot be deleted */
+    char confUidDir[CERT_MAX_PATH_LEN] = { 0 };
+    ASSERT_EQ(CmGetCertConfUidDir(TEST_UE_USER, TEST_UE_UID, confUidDir, sizeof(confUidDir)), CM_SUCCESS);
+    const std::string stubDir = std::string(confUidDir) + "/stub";
+    ASSERT_EQ(mkdir(stubDir.c_str(), 0700), 0);
+
+    /* the backup user directory is an empty shell */
+    char backupDir[CERT_MAX_PATH_LEN] = { 0 };
+    ASSERT_EQ(CmGetCertBackupDir(TEST_UE_USER, backupDir, sizeof(backupDir)), CM_SUCCESS);
+    ASSERT_EQ(CmIsDirExist(backupDir), CMR_OK);
+
+    const struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    (void)CmDeleteProcessInfo(&userEvent);
+
+    EXPECT_NE(CmIsDirExist(backupDir), CMR_OK) << "empty backup directory shell survived the user removal cleanup";
+}

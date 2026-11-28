@@ -61,10 +61,13 @@ static int32_t CmTraversalDirActionCredential(const char *filePath, const char *
 
     struct CmBlob keyUri = { strlen(fileName) + 1, (uint8_t *)fileName };
     enum CmAuthStorageLevel level;
+    /* the level only steers the key deletion below: an unreadable row
+     * must not skip the row and key cleanup, so fall back to the
+     * default level and keep going */
     ret = GetRdbAuthStorageLevel(&keyUri, &level);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("get storage level failed, ret: %d", ret);
-        return ret;
+        level = CM_AUTH_STORAGE_LEVEL_EL1;
     }
     if (level == ERROR_LEVEL) {
         level = CM_AUTH_STORAGE_LEVEL_EL1;
@@ -403,6 +406,10 @@ static int32_t CmTraversalBackupUserIdDir(const char *certConfigUserIdDirPath)
 
     DIR *dir = opendir(certConfigUserIdDirPath);
     if (dir == NULL) {
+        if (CmIsDirExist(certConfigUserIdDirPath) != CMR_OK) {
+            /* do nothing when dir is not exist */
+            return CM_SUCCESS;
+        }
         CM_LOG_E("opendir certConfigUserIdDirPath failed");
         return CM_FAILURE;
     }
@@ -441,41 +448,54 @@ static int32_t CmTraversalBackupUserIdDir(const char *certConfigUserIdDirPath)
 
 static int32_t CmTraversalBackupUserCert(uint32_t userId)
 {
-    int32_t ret = CM_SUCCESS;
+    /* The config side and the backup side are cleaned independently: a
+     * failure on one side must not skip the other, or an empty backup
+     * directory shell survives the user removal and nothing else ever
+     * removes it. The first failure is still reported. */
+    int32_t firstFail = CM_SUCCESS;
     char certConfigUserIdDirPath[CERT_MAX_PATH_LEN] = { 0 };
-    ret = CmGetCertConfUserIdDir(userId, certConfigUserIdDirPath, CERT_MAX_PATH_LEN);
+    int32_t ret = CmGetCertConfUserIdDir(userId, certConfigUserIdDirPath, CERT_MAX_PATH_LEN);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("Construct certConfigUserIdDirPath(userId: %u) failed", userId);
-        return CM_FAILURE;
+        firstFail = CM_FAILURE;
+    } else {
+        ret = CmTraversalBackupUserIdDir(certConfigUserIdDirPath);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("CmTraversalBackupUserIdDir failed, ret = %d", ret);
+            firstFail = ret;
+        }
+
+        /* Delete {configRootDir}/{userid} directory, a missing directory
+         * counts as already clean */
+        ret = CmDirRemove(certConfigUserIdDirPath);
+        if (ret != CM_SUCCESS && ret != CMR_ERROR_NOT_EXIST) {
+            CM_LOG_E("Remove user certConfigUserIdDirPath fail, ret = %d", ret);
+            if (firstFail == CM_SUCCESS) {
+                firstFail = CMR_ERROR_REMOVE_FILE_FAIL;
+            }
+        }
     }
 
-    ret = CmTraversalBackupUserIdDir(certConfigUserIdDirPath);
-    if (ret != CM_SUCCESS) {
-        CM_LOG_E("CmTraversalBackupUserIdDir failed, ret = %d", ret);
-        return CM_FAILURE;
-    }
-
-    /* Delete {configRootDir}/{userid} directory */
-    ret = CmDirRemove(certConfigUserIdDirPath);
-    if (ret != CM_SUCCESS) {
-        CM_LOG_E("Remove user certConfigUserIdDirPath fail, ret = %d", ret);
-        return CMR_ERROR_REMOVE_FILE_FAIL;
-    }
-
-    /* Delete {backupRootDir}/{userid} directory */
+    /* Delete {backupRootDir}/{userid} directory, a missing directory
+     * counts as already clean */
     char certBackupUserIdDirPath[CERT_MAX_PATH_LEN] = { 0 };
     ret = CmGetCertBackupDir(userId, certBackupUserIdDirPath, CERT_MAX_PATH_LEN);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("Construct certBackupUserIdDirPath failed");
-        return CM_FAILURE;
-    }
-    ret = CmDirRemove(certBackupUserIdDirPath);
-    if (ret != CM_SUCCESS) {
-        CM_LOG_E("Remove user certBackupUserIdDirPath fail, ret = %d", ret);
-        return CMR_ERROR_REMOVE_FILE_FAIL;
+        if (firstFail == CM_SUCCESS) {
+            firstFail = CM_FAILURE;
+        }
+    } else {
+        ret = CmDirRemove(certBackupUserIdDirPath);
+        if (ret != CM_SUCCESS && ret != CMR_ERROR_NOT_EXIST) {
+            CM_LOG_E("Remove user certBackupUserIdDirPath fail, ret = %d", ret);
+            if (firstFail == CM_SUCCESS) {
+                firstFail = CMR_ERROR_REMOVE_FILE_FAIL;
+            }
+        }
     }
 
-    return CM_SUCCESS;
+    return firstFail;
 }
 
 static void RemoveSessionInfo(const struct CmContext *context)
