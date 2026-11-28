@@ -53,17 +53,21 @@
 
 /* Serializes multi-step user-cert state transitions: the install
  * transaction in CmInstallUserCert (duplicate check -> count check ->
- * file write -> rdb/backup update), the uninstall transactions in
- * CmUninstallUserCert/CmUninstallAllUserCert (rdb row -> cert file ->
- * backup/config) and the user-ca bulk destruction in the user removed
- * branch of CmDeleteProcessInfo. IPC workers run concurrently, and
- * without this lock two installs of the same subject can both pass
+ * file write -> rdb/backup update), the batched install in
+ * CmInstallMultiUserCert (count decision -> per cert installs), the
+ * uninstall transactions in CmUninstallUserCert/CmUninstallAllUserCert
+ * (rdb row -> cert file -> backup/config), the backup status transition
+ * in CmSetStatusBackupCert (read cert -> write backup/config, or
+ * remove backup/config) and the user-ca bulk destruction in the user
+ * removed branch of CmDeleteProcessInfo. IPC workers run concurrently,
+ * and without this lock two installs of the same subject can both pass
  * FindDuplicateUserCert and CmCheckCertCount before either has written,
  * producing duplicate entries and breaching the count limit; likewise an
  * uninstall or the event subscriber thread can interleave an in-flight
- * install and leave orphan rdb rows/backup configs behind for a removed
- * user. It is a leaf lock: never taken while g_lock or g_authMgrLock is
- * held, and the regions it guards take no other cm engine lock. */
+ * install or backup transition and leave orphan rdb rows/backup configs
+ * behind for a removed user. It is a leaf lock: never taken while g_lock
+ * or g_authMgrLock is held, and the regions it guards take no other cm
+ * engine lock. */
 static pthread_mutex_t g_userCertStoreLock = PTHREAD_MUTEX_INITIALIZER;
 
 void CmAcquireUserCertStoreLock(void)
@@ -1105,7 +1109,7 @@ static int32_t UpdateUserCert(const struct UpdateUserCertProperty *updateProp,
     return ret;
 }
 
-int32_t CmInstallUserCert(const struct CmContext *context, const struct CmBlob *userCert,
+static int32_t CmInstallUserCertUnlocked(const struct CmContext *context, const struct CmBlob *userCert,
     const struct CmBlob *certAlias, const uint32_t status, struct CmBlob *certUri)
 {
     int32_t ret = CM_SUCCESS;
@@ -1118,14 +1122,11 @@ int32_t CmInstallUserCert(const struct CmContext *context, const struct CmBlob *
     uint8_t displayBuf[MAX_LEN_CERT_ALIAS] = { 0 };
     struct CmBlob displayName = { sizeof(displayBuf), displayBuf };
     struct CertName certName = { &displayName, &objectName, &subjectName };
+    (void)status;
 
-    /* The duplicate check and the write below must be one atomic step per
-     * caller: hold the install lock across the whole transaction. */
-    CmAcquireUserCertStoreLock();
     ret = GetUserCertNameAndPath(context, userCert, certAlias, &certName, &pathBlob);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("GetUserCertNameAndPath fail");
-        CmReleaseUserCertStoreLock();
         return ret;
     }
     struct CertPropertyOri propertyOri = { context, certUri, &displayName, &subjectName,
@@ -1152,6 +1153,18 @@ int32_t CmInstallUserCert(const struct CmContext *context, const struct CmBlob *
     }
     // Must free certFileInfo at last.
     FreeCertFileInfo(&certFileInfo);
+    return ret;
+}
+
+int32_t CmInstallUserCert(const struct CmContext *context, const struct CmBlob *userCert,
+    const struct CmBlob *certAlias, const uint32_t status, struct CmBlob *certUri)
+{
+    int32_t ret = CM_SUCCESS;
+
+    /* The duplicate check and the write below must be one atomic step per
+     * caller: hold the install lock across the whole transaction. */
+    CmAcquireUserCertStoreLock();
+    ret = CmInstallUserCertUnlocked(context, userCert, certAlias, status, certUri);
     CmReleaseUserCertStoreLock();
     return ret;
 }
@@ -1181,10 +1194,17 @@ int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmB
         sk_X509_pop_free(certStack, X509_free);
         return CMR_ERROR_MAX_CERT_COUNT_REACHED;
     }
+
+    /* The count decision and the batched installs below must be one atomic
+     * step: a count check running without the lock races a concurrent
+     * install and lets two batches land past the limit. The loop calls the
+     * unlocked install body, the batch already holds the lock. */
+    CmAcquireUserCertStoreLock();
     int32_t ret = CheckInstallMultiCertCount(context, (uint32_t)uriListSize);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("check install certs too many, ret = %d", ret);
         sk_X509_pop_free(certStack, X509_free);
+        CmReleaseUserCertStoreLock();
         return ret;
     }
 
@@ -1203,7 +1223,7 @@ int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmB
 
         // install an user cert
         struct CmBlob outUri = { MAX_LEN_URI, outData };
-        ret = CmInstallUserCert(context, &certPemData, certAlias, status, &outUri);
+        ret = CmInstallUserCertUnlocked(context, &certPemData, certAlias, status, &outUri);
         if (ret != CM_SUCCESS) {
             CM_FREE_BLOB(certPemData);
             CM_LOG_E("CmInstallUserCert failed, ret = %d", ret);
@@ -1214,6 +1234,7 @@ int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmB
     }
 
     sk_X509_pop_free(certStack, X509_free);
+    CmReleaseUserCertStoreLock();
     return ret;
 }
 
@@ -1396,36 +1417,47 @@ int32_t CmSetStatusBackupCert(
 {
     int32_t ret = CM_SUCCESS;
 
-    if (status == CERT_STATUS_ENANLED) {
-        bool needUpdate = false;
-        ret = IsCertNeedBackup(context->userId, context->uid, certUri, &needUpdate);
-        if (ret != CM_SUCCESS) {
-            CM_LOG_E("Check cert is need update failed, ret = %d", ret);
-            return ret;
-        } else if (needUpdate == false) {
-            /* No need to update */
-            return CM_SUCCESS;
-        }
+    /* The transition writes or removes the backup and config files of a
+     * user certificate: hold the user-cert store lock like the install,
+     * uninstall and user-removal transactions do, or the read-cert ->
+     * write-backup window interleaves a removal and leaves an orphan
+     * backup and config pair for a certificate that is already gone. */
+    CmAcquireUserCertStoreLock();
+    do {
+        if (status == CERT_STATUS_ENANLED) {
+            bool needUpdate = false;
+            ret = IsCertNeedBackup(context->userId, context->uid, certUri, &needUpdate);
+            if (ret != CM_SUCCESS) {
+                CM_LOG_E("Check cert is need update failed, ret = %d", ret);
+                break;
+            }
+            if (needUpdate == false) {
+                /* No need to update */
+                break;
+            }
 
-        struct CmBlob certificateData = { 0, NULL };
-        ret = CmReadCertData(store, context, certUri, &certificateData);
-        if (ret != CM_SUCCESS) {
-            CM_LOG_E("CmReadCertData failed, ret = %d", ret);
-            return CM_FAILURE;
-        }
+            struct CmBlob certificateData = { 0, NULL };
+            ret = CmReadCertData(store, context, certUri, &certificateData);
+            if (ret != CM_SUCCESS) {
+                CM_LOG_E("CmReadCertData failed, ret = %d", ret);
+                ret = CM_FAILURE;
+                break;
+            }
 
-        ret = CmBackupUserCert(context, certUri, &certificateData);
-        if (ret != CM_SUCCESS) {
-            CM_LOG_E("CmBackupUserCert failed, ret = %d", ret);
-            ret = CM_FAILURE;
+            ret = CmBackupUserCert(context, certUri, &certificateData);
+            if (ret != CM_SUCCESS) {
+                CM_LOG_E("CmBackupUserCert failed, ret = %d", ret);
+                ret = CM_FAILURE;
+            }
+            CM_FREE_BLOB(certificateData);
+        } else if (status == CERT_STATUS_DISABLED) {
+            ret = CmRemoveBackupUserCert(context, certUri, NULL);
+            if (ret != CM_SUCCESS) {
+                CM_LOG_E("CmRemoveBackupUserCert fail, ret = %d", ret);
+            }
         }
-        CM_FREE_BLOB(certificateData);
-    } else if (status == CERT_STATUS_DISABLED) {
-        ret = CmRemoveBackupUserCert(context, certUri, NULL);
-        if (ret != CM_SUCCESS) {
-            CM_LOG_E("CmRemoveBackupUserCert fail, ret = %d", ret);
-        }
-    }
+    } while (0);
+    CmReleaseUserCertStoreLock();
 
     return ret;
 }

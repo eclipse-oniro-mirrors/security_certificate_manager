@@ -32,6 +32,7 @@
 #include "cert_manager_status.h"
 #include "cert_manager_storage.h"
 #include "cert_manager_updateflag.h"
+#include "cm_cert_data_p7b.h"
 #include "cm_cert_data_part1_rsa.h"
 #include "cm_cert_data_user.h"
 #include "cm_cert_property_rdb.h"
@@ -1026,3 +1027,83 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoGrant_001, TestSize.L
     /* remove the credential again */
     ASSERT_EQ(CmRemoveAppCert(&context, &keyUri, CM_CREDENTIAL_STORE), CM_SUCCESS);
 }
+
+/**
+ * @tc.name: CmEngineSetStatusBackupCertLock_001
+ * @tc.desc: the backup status transition holds the user cert store lock:
+ *           an uninstall or the user removed cleanup holding the lock
+ *           must block the backup writer, or the read-cert ->
+ *           write-backup window interleaves a removal and leaves an
+ *           orphan backup and config pair for a certificate that is
+ *           already gone.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineSetStatusBackupCertLock_001, TestSize.Level0)
+{
+    const struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
+    const std::string uri = "oh:t=c;o=EngineSetLock;u=8899;a=889901";
+    uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+    ASSERT_EQ(strcpy_s(reinterpret_cast<char *>(uriBuf), sizeof(uriBuf), uri.c_str()), EOK);
+    struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
+
+    /* both status directions must serialize like the install and
+     * uninstall transactions do */
+    const uint32_t statuses[] = { CERT_STATUS_ENANLED, CERT_STATUS_DISABLED };
+    for (const uint32_t status : statuses) {
+        std::atomic<bool> finished = false;
+        CmAcquireUserCertStoreLock();
+        std::thread worker([&context, &certUri, status, &finished]() {
+            (void)CmSetStatusBackupCert(&context, &certUri, CM_USER_TRUSTED_STORE, status);
+            finished = true;
+        });
+        usleep(300 * 1000); /* the transition must wait for the lock */
+        EXPECT_FALSE(finished) << "status " << status << " transition completed while the store lock was held";
+        CmReleaseUserCertStoreLock();
+        worker.join();
+        EXPECT_TRUE(finished);
+    }
+}
+
+/**
+ * @tc.name: CmEngineInstallMultiUserCertLock_001
+ * @tc.desc: the multi certificate install decides the store count under
+ *           the user cert store lock: a count check running outside the
+ *           lock races a concurrent install and lets a batch land past
+ *           the limit. With the lock held by a concurrent transaction
+ *           the count decision must wait.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineInstallMultiUserCertLock_001, TestSize.Level0)
+{
+    const struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
+    /* saturate the user ca store count: whatever the p7b chain size is,
+     * the batch must be rejected by the count check */
+    const std::string uidDir = MakeStoreUidDir(USER_CA_STORE, TEST_UE_USER, TEST_UE_UID);
+    for (uint32_t i = 0; i < MAX_COUNT_CERTIFICATE; ++i) {
+        CreateEmptyFile(uidDir + "/seed" + std::to_string(i));
+    }
+
+    struct CmBlob userCert = g_p7bUserCert;
+    uint8_t aliasBuf[MAX_LEN_CERT_ALIAS] = { 0 };
+    ASSERT_EQ(strcpy_s(reinterpret_cast<char *>(aliasBuf), sizeof(aliasBuf), "MultiLock"), EOK);
+    struct CmBlob certAlias = { sizeof("MultiLock"), aliasBuf };
+    constexpr uint32_t MULTI_CERT_SLOTS = 16; /* the p7b chain stays below this */
+    const uint32_t outSize = sizeof(uint32_t) + MULTI_CERT_SLOTS * MAX_LEN_URI;
+    std::vector<uint8_t> outData(outSize, 0);
+    struct CmBlob certUri = { outSize, outData.data() };
+
+    std::atomic<bool> finished = false;
+    std::atomic<int32_t> retCode = CM_SUCCESS;
+    CmAcquireUserCertStoreLock();
+    std::thread worker([&context, &userCert, &certAlias, &certUri, &finished, &retCode]() {
+        retCode = CmInstallMultiUserCert(&context, &userCert, &certAlias, CERT_STATUS_ENABLED, &certUri);
+        finished = true;
+    });
+    usleep(300 * 1000); /* the count decision must wait for the lock */
+    EXPECT_FALSE(finished) << "the count check completed while the store lock was held";
+    CmReleaseUserCertStoreLock();
+    worker.join();
+    EXPECT_TRUE(finished);
+    EXPECT_EQ(retCode.load(), CMR_ERROR_MAX_CERT_COUNT_REACHED);
+}
+

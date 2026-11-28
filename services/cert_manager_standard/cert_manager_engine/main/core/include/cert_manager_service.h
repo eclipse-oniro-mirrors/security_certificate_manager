@@ -98,7 +98,11 @@ int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmB
  * transitions: the install transaction of CmInstallUserCert (duplicate
  * check -> file write -> rdb row -> backup/config), the uninstall
  * transactions of CmUninstallUserCert/CmUninstallAllUserCert (rdb row ->
- * cert file -> backup/config) and the user-ca bulk destruction run by the
+ * cert file -> backup/config), the batched install of
+ * CmInstallMultiUserCert (count decision -> per cert installs), the
+ * backup status transition of CmSetStatusBackupCert (read cert ->
+ * write backup/config, or remove backup/config) and the user-ca bulk
+ * destruction run by the
  * user removed event handler in CmDeleteProcessInfo. Without it
  * concurrent callers interleave in-flight transactions and tear the
  * state: the cert file is removed while its rdb row is still written
@@ -130,6 +134,12 @@ int32_t CmUninstallUserCert(const struct CmContext *context, const struct CmBlob
 
 int32_t CmUninstallAllUserCert(const struct CmContext *context);
 
+/*
+ * Enables or disables the backup of a user certificate: under ENABLED it
+ * reads the certificate and writes the backup and config files, under
+ * DISABLED it removes them. The transition takes the user-cert store lock
+ * internally, callers must not hold it (or any other cm engine lock).
+ */
 int32_t CmSetStatusBackupCert(
     const struct CmContext *context, const struct CmBlob *certUri, uint32_t store, uint32_t status);
 
