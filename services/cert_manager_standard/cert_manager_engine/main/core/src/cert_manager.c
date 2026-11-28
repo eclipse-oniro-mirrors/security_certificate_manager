@@ -346,10 +346,13 @@ int32_t CmRemoveAppCert(const struct CmContext *context, const struct CmBlob *ke
         CM_LOG_E("Failed obtain path for store %u", store);
         return ret;
     }
+    /* The file only holds public certificate data: a removal failure must
+     * not skip the huks key deletion below, or the key outlives the
+     * credential while a retry stops at the already deleted row. The
+     * removal still reports success, the leftover file is logged here. */
     ret = CertManagerFileRemove(pathBuf, (char *)keyUri->data);
     if (ret != CMR_OK) {
         CM_LOG_E("CertManagerFileRemove failed ret: %d", ret);
-        return ret;
     }
     ret = CmKeyOpDeleteKey(keyUri, level);
     if (ret != CM_SUCCESS) { /* ignore the return of deleteKey */
@@ -481,20 +484,25 @@ static int32_t GetUriAndDeleteRdbData(const char *filePath, struct CmBlob *uriBl
         return ret;
     }
 
+    /* The level only steers the key deletion below: an unreadable row
+     * must not skip the row and key cleanup, so fall back to the
+     * default level and keep going */
     ret = GetRdbAuthStorageLevel(uriBlob, level);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("get rdb auth storage level failed, ret = %d", ret);
-        return ret;
+        *level = CM_AUTH_STORAGE_LEVEL_EL1;
     }
     if (*level == ERROR_LEVEL) {
         *level = CM_AUTH_STORAGE_LEVEL_EL1;
         CM_LOG_I("Delete rdb level is ERROR_LEVEL, change to default level el1");
     }
 
+    /* The key is the secret that must not outlive the credential: keep
+     * the cleanup running even when the row cannot be deleted, the
+     * failure is only recorded here */
     ret = DeleteCertProperty((char *)uriBlob->data);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("Failed delete cert: %s rdbData", (char *)uriBlob->data);
-        return ret;
     }
     return CM_SUCCESS;
 }
@@ -529,9 +537,10 @@ static int32_t CmRemoveSpecifiedAppCert(const struct CmContext *context, const u
         }
 
         for (uint32_t i = 0; i < fileCount; i++) {
+            /* The file only holds public certificate data: its removal
+             * failure must not skip the row and key cleanup below */
             if (CertManagerFileRemove(NULL, (char *)fileNames[i].data) != CM_SUCCESS) {
                 CM_LOG_E("App cert %u remove failed", i);
-                continue;
             }
 
             uriBlob.size = sizeof(uriBuf);
