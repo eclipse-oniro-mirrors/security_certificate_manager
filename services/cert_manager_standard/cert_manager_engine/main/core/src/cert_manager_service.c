@@ -1169,49 +1169,41 @@ int32_t CmInstallUserCert(const struct CmContext *context, const struct CmBlob *
     return ret;
 }
 
-int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmBlob *userCert,
-    const struct CmBlob *certAlias, const uint32_t status, struct CmBlob *certUri)
+/* Parse the p7b bundle into a cert stack and check that the caller's uri
+ * buffer can hold one uri per cert of the stack. */
+static int32_t CmInitMultiCertStack(const struct CmBlob *userCert, const struct CmBlob *certUri,
+    STACK_OF(X509) **certStack, int32_t *uriListSize)
 {
-    if (context == NULL || userCert == NULL || certAlias == NULL || certUri->data == NULL ||
-        certUri->size < sizeof(uint32_t)) {
-        CM_LOG_E("invalid argument");
-        return CMR_ERROR_INVALID_ARGUMENT;
-    }
-
-    uint8_t *outData = certUri->data;
-    int32_t uriListSize = 0;
-
-    STACK_OF(X509) *certStack = InitCertStackContext(userCert->data, userCert->size);
-    if (certStack == NULL) {
+    STACK_OF(X509) *stack = InitCertStackContext(userCert->data, userCert->size);
+    if (stack == NULL) {
         CM_LOG_E("init certStack failed");
         return CMR_ERROR_INVALID_CERT_FORMAT;
     }
-    uriListSize = sk_X509_num(certStack);
+    int32_t stackSize = sk_X509_num(stack);
     // check buffer size
     uint32_t capacity = (certUri->size - sizeof(uint32_t)) / MAX_LEN_URI;
-    if (uriListSize < 0 || (uint32_t)uriListSize > capacity) {
-        CM_LOG_E("too many certs, uriListSize = %d, capacity = %u", uriListSize, capacity);
-        sk_X509_pop_free(certStack, X509_free);
+    if (stackSize < 0 || (uint32_t)stackSize > capacity) {
+        CM_LOG_E("too many certs, uriListSize = %d, capacity = %u", stackSize, capacity);
+        sk_X509_pop_free(stack, X509_free);
         return CMR_ERROR_MAX_CERT_COUNT_REACHED;
     }
+    *certStack = stack;
+    *uriListSize = stackSize;
+    return CM_SUCCESS;
+}
 
-    /* The count decision and the batched installs below must be one atomic
-     * step: a count check running without the lock races a concurrent
-     * install and lets two batches land past the limit. The loop calls the
-     * unlocked install body, the batch already holds the lock. */
-    CmAcquireUserCertStoreLock();
-    int32_t ret = CheckInstallMultiCertCount(context, (uint32_t)uriListSize);
-    if (ret != CM_SUCCESS) {
-        CM_LOG_E("check install certs too many, ret = %d", ret);
-        sk_X509_pop_free(certStack, X509_free);
-        CmReleaseUserCertStoreLock();
-        return ret;
-    }
-
+/* Install every cert of the stack in one batch. The caller must hold the
+ * user cert store lock across its count decision and this whole loop; the
+ * per-cert body itself runs unlocked by design (see
+ * CmInstallUserCertUnlocked). */
+static int32_t CmInstallCertStackUnlocked(const struct CmContext *context, STACK_OF(X509) *certStack,
+    int32_t uriListSize, const struct CmBlob *certAlias, const uint32_t status, uint8_t *outData)
+{
     // set uriListSize
     *((uint32_t *)outData) = (uint32_t)uriListSize;
     outData += sizeof(uint32_t);
 
+    int32_t ret = CM_SUCCESS;
     for (uint32_t i = 0; i < (uint32_t)uriListSize; ++i) {
         struct CmBlob certPemData = { 0, NULL };
         X509 *cert = sk_X509_value(certStack, i);
@@ -1232,7 +1224,40 @@ int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmB
         CM_FREE_BLOB(certPemData);
         outData += MAX_LEN_URI;
     }
+    return ret;
+}
 
+int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmBlob *userCert,
+    const struct CmBlob *certAlias, const uint32_t status, struct CmBlob *certUri)
+{
+    if (context == NULL || userCert == NULL || certAlias == NULL || certUri->data == NULL ||
+        certUri->size < sizeof(uint32_t)) {
+        CM_LOG_E("invalid argument");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    STACK_OF(X509) *certStack = NULL;
+    int32_t uriListSize = 0;
+    int32_t ret = CmInitMultiCertStack(userCert, certUri, &certStack, &uriListSize);
+    if (ret != CM_SUCCESS) {
+        return ret;
+    }
+
+    /* The count decision and the batched installs below must be one atomic
+     * step: a count check running without the lock races a concurrent
+     * install and lets two batches land past the limit. The loop calls the
+     * unlocked install body, the batch already holds the lock. */
+    CmAcquireUserCertStoreLock();
+    ret = CheckInstallMultiCertCount(context, (uint32_t)uriListSize);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("check install certs too many, ret = %d", ret);
+        sk_X509_pop_free(certStack, X509_free);
+        CmReleaseUserCertStoreLock();
+        return ret;
+    }
+
+    ret = CmInstallCertStackUnlocked(context, certStack, uriListSize, certAlias, status,
+        certUri->data);
     sk_X509_pop_free(certStack, X509_free);
     CmReleaseUserCertStoreLock();
     return ret;
