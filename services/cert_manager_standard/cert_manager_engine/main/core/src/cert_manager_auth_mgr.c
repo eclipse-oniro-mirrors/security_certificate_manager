@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -337,6 +337,68 @@ static int32_t GenerateAuthUri(const struct CMUri *uriObj, uint32_t clientUid,
     return ret;
 }
 
+/*
+ * CmAuthRemoveGrantedAppLocked is the lock-free core of CmAuthRemoveGrantedApp:
+ * the caller must already hold g_authMgrLock; use CmAuthRemoveGrantedApp for
+ * the locked entry.
+ */
+static int32_t CmAuthRemoveGrantedAppLocked(const struct CmContext *context, const struct CmBlob *keyUri,
+    uint32_t appUid)
+{
+    if (CheckUri(keyUri) != CM_SUCCESS) {
+        CM_LOG_E("invalid keyUri");
+        return CMR_ERROR_INVALID_ARGUMENT_URI;
+    }
+
+    struct CMUri uriObj;
+    (void)memset_s(&uriObj, sizeof(uriObj), 0, sizeof(uriObj));
+    int32_t ret = GetAndCheckUriObj(&uriObj, keyUri, CM_URI_TYPE_APP_KEY);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("uri decode failed, ret = %d", ret);
+        return ret;
+    }
+
+    do {
+        enum CmAuthStorageLevel level;
+        ret = GetRdbAuthStorageLevel(keyUri, &level);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("get rdb auth storage level failed, ret = %d", ret);
+            break;
+        }
+        if (level == ERROR_LEVEL) {
+            level = CM_AUTH_STORAGE_LEVEL_EL1;
+            CM_LOG_I("Remove granted app level is ERROR_LEVEL, change to default level el1");
+        }
+
+        ret = CheckCallerIsProducer(context, &uriObj);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("check caller userId/uid failed when remove grant, ret = %d", ret);
+            break;
+        }
+
+        /* delete mac key */
+        ret = DeleteMacKey(&uriObj, appUid, level);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("delete mac key failed, ret = %d", ret);
+            break;
+        }
+
+        /* remove auth uid */
+        ret = CmRemoveAuthUid(context, keyUri, appUid);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("remove auth uid from auth list failed, ret = %d", ret);
+            break;
+        }
+
+        /* remove session node */
+        struct CmSessionNodeInfo info = { context->userId, context->uid, *keyUri };
+        CmDeleteSessionByNodeInfo(DELETE_SESSION_BY_ALL, &info);
+    } while (0);
+
+    (void)CertManagerFreeUri(&uriObj);
+    return ret;
+}
+
 int32_t CmAuthGrantAppCertificate(const struct CmContext *context, const struct CmBlob *keyUri,
     uint32_t appUid, struct CmBlob *authUri)
 {
@@ -390,10 +452,14 @@ int32_t CmAuthGrantAppCertificate(const struct CmContext *context, const struct 
         }
     } while (0);
 
-    pthread_mutex_unlock(&g_authMgrLock);
     if (ret != CM_SUCCESS) {
-        (void)CmAuthRemoveGrantedApp(context, keyUri, appUid); /* clear auth info */
+        /* Roll back while g_authMgrLock is still held: unlocking first would
+         * let a concurrent grant/remove on the same credential interleave
+         * with this cleanup. CmAuthRemoveGrantedApp takes g_authMgrLock
+         * itself, so call its lock-free core here. */
+        (void)CmAuthRemoveGrantedAppLocked(context, keyUri, appUid); /* clear auth info */
     }
+    pthread_mutex_unlock(&g_authMgrLock);
     (void)CertManagerFreeUri(&uriObj);
     return ret;
 }
@@ -574,59 +640,8 @@ int32_t CmAuthIsAuthorizedApp(const struct CmContext *context, const struct CmBl
 
 int32_t CmAuthRemoveGrantedApp(const struct CmContext *context, const struct CmBlob *keyUri, uint32_t appUid)
 {
-    if (CheckUri(keyUri) != CM_SUCCESS) {
-        CM_LOG_E("invalid keyUri");
-        return CMR_ERROR_INVALID_ARGUMENT_URI;
-    }
-
     pthread_mutex_lock(&g_authMgrLock);
-    struct CMUri uriObj;
-    (void)memset_s(&uriObj, sizeof(uriObj), 0, sizeof(uriObj));
-    int32_t ret = GetAndCheckUriObj(&uriObj, keyUri, CM_URI_TYPE_APP_KEY);
-    if (ret != CM_SUCCESS) {
-        CM_LOG_E("uri decode failed, ret = %d", ret);
-        pthread_mutex_unlock(&g_authMgrLock);
-        return ret;
-    }
-
-    do {
-        enum CmAuthStorageLevel level;
-        ret = GetRdbAuthStorageLevel(keyUri, &level);
-        if (ret != CM_SUCCESS) {
-            CM_LOG_E("get rdb auth storage level failed, ret = %d", ret);
-            break;
-        }
-        if (level == ERROR_LEVEL) {
-            level = CM_AUTH_STORAGE_LEVEL_EL1;
-            CM_LOG_I("Remove granted app level is ERROR_LEVEL, change to default level el1");
-        }
-
-        ret = CheckCallerIsProducer(context, &uriObj);
-        if (ret != CM_SUCCESS) {
-            CM_LOG_E("check caller userId/uid failed when remove grant, ret = %d", ret);
-            break;
-        }
-
-        /* delete mac key */
-        ret = DeleteMacKey(&uriObj, appUid, level);
-        if (ret != CM_SUCCESS) {
-            CM_LOG_E("delete mac key failed, ret = %d", ret);
-            break;
-        }
-
-        /* remove auth uid */
-        ret = CmRemoveAuthUid(context, keyUri, appUid);
-        if (ret != CM_SUCCESS) {
-            CM_LOG_E("remove auth uid from auth list failed, ret = %d", ret);
-            break;
-        }
-
-        /* remove session node */
-        struct CmSessionNodeInfo info = { context->userId, context->uid, *keyUri };
-        CmDeleteSessionByNodeInfo(DELETE_SESSION_BY_ALL, &info);
-    } while (0);
-
-    (void)CertManagerFreeUri(&uriObj);
+    int32_t ret = CmAuthRemoveGrantedAppLocked(context, keyUri, appUid);
     pthread_mutex_unlock(&g_authMgrLock);
     return ret;
 }
