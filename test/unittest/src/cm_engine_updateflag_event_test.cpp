@@ -1105,44 +1105,6 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineInstallMultiUserCertLock_001, TestSize
 }
 
 /**
- * @tc.name: CmEngineRemoveAppCertFileFailure_001
- * @tc.desc: a credential removal whose file side fails must still revoke
- *           the rdb row and the huks key: the row is already deleted at
- *           that point and the key is the secret that must not outlive
- *           the credential. The removal completes and reports success,
- *           the leftover file only holds public certificate data.
- * @tc.type: FUNC
- */
-HWTEST_F(CmEngineUpdateEventTest, CmEngineRemoveAppCertFileFailure_001, TestSize.Level0)
-{
-    const struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
-    const std::string uri = "oh:t=ak;o=EngineFileFail;u=8899;a=889901";
-    uint8_t uriBuf[MAX_LEN_URI] = { 0 };
-    ASSERT_EQ(strcpy_s(reinterpret_cast<char *>(uriBuf), sizeof(uriBuf), uri.c_str()), EOK);
-    struct CmBlob keyUri = { sizeof(uriBuf), uriBuf };
-
-    ASSERT_EQ(InsertCertRow(&context, uri, "EngineFileFail", CM_CREDENTIAL_STORE,
-        CM_AUTH_STORAGE_LEVEL_EL1), CM_SUCCESS);
-    TrackRdbUri(uri);
-
-    /* the credential file is replaced by a directory: remove() cannot
-     * succeed, the file side of the removal fails */
-    const std::string pubDir = MakeStoreUidDir(CREDNTIAL_STORE, TEST_UE_USER, TEST_UE_UID);
-    const std::string filePath = pubDir + "/" + uri;
-    ASSERT_EQ(mkdir(filePath.c_str(), 0700), 0);
-
-    EXPECT_EQ(CmRemoveAppCert(&context, &keyUri, CM_CREDENTIAL_STORE), CM_SUCCESS);
-
-    /* the row must be gone with the credential */
-    struct CertProperty prop;
-    (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
-    ASSERT_EQ(QueryCertProperty(uri.c_str(), &prop), CM_SUCCESS);
-    EXPECT_STREQ(prop.uri, "") << "row survived a completed credential removal";
-
-    ASSERT_EQ(rmdir(filePath.c_str()), 0);
-}
-
-/**
  * @tc.name: CmEngineDeleteProcessInfoBackupShell_001
  * @tc.desc: the user removed cleanup must reach the backup side even
  *           when the config side cannot be fully removed: an un

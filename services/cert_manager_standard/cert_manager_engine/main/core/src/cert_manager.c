@@ -325,25 +325,6 @@ int32_t CmRemoveAppCert(const struct CmContext *context, const struct CmBlob *ke
         return ret;
     }
 
-    char pathBuf[CERT_MAX_PATH_LEN] = {0};
-    struct CmMutableBlob path = { sizeof(pathBuf), (uint8_t*) pathBuf };
-
-    ret = CmGetFilePath(context, store, &path);
-    if (ret != CMR_OK) {
-        CM_LOG_E("Failed obtain path for store %u", store);
-        return ret;
-    }
-    /* Compatibility guard: a credential with neither an rdb row nor a file
-     * is already gone, and callers tell an already-uninstalled uri apart by
-     * this error (upstream surfaced it from the file removal below). A
-     * row-owning credential still passes: the file side below tolerates
-     * real removal failures so the huks key never outlives the row. */
-    if ((strnlen(certProp.uri, MAX_LEN_URI) == 0) &&
-        (CmIsFileExist(pathBuf, (char *)keyUri->data) != CMR_OK)) {
-        CM_LOG_E("app cert %s not exist", (char *)keyUri->data);
-        return CMR_ERROR_NOT_EXIST;
-    }
-
     if (store == CM_CREDENTIAL_STORE) {
         ret = CmAuthDeleteAuthInfo(context, keyUri, level);
         if (ret != CM_SUCCESS) {
@@ -357,13 +338,18 @@ int32_t CmRemoveAppCert(const struct CmContext *context, const struct CmBlob *ke
         return ret;
     }
 
-    /* The file only holds public certificate data: a removal failure must
-     * not skip the huks key deletion below, or the key outlives the
-     * credential while a retry stops at the already deleted row. The
-     * removal still reports success, the leftover file is logged here. */
+    char pathBuf[CERT_MAX_PATH_LEN] = {0};
+    struct CmMutableBlob path = { sizeof(pathBuf), (uint8_t*) pathBuf };
+
+    ret = CmGetFilePath(context, store, &path);
+    if (ret != CMR_OK) {
+        CM_LOG_E("Failed obtain path for store %u", store);
+        return ret;
+    }
     ret = CertManagerFileRemove(pathBuf, (char *)keyUri->data);
     if (ret != CMR_OK) {
         CM_LOG_E("CertManagerFileRemove failed ret: %d", ret);
+        return ret;
     }
     ret = CmKeyOpDeleteKey(keyUri, level);
     if (ret != CM_SUCCESS) { /* ignore the return of deleteKey */
