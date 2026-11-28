@@ -16,6 +16,8 @@
 #ifndef OHOS_ABILITY_RUNTIME_UKEY_AUTH_UI_EXTENSION_CONTEXT_H
 #define OHOS_ABILITY_RUNTIME_UKEY_AUTH_UI_EXTENSION_CONTEXT_H
 
+#include <mutex>
+
 #include "session_info.h"
 #include "ui_extension_context.h"
 
@@ -34,8 +36,14 @@ public:
     UkeyAuthExtensionContext() = default;
     ~UkeyAuthExtensionContext() override = default;
 
-    void SetSessionInfo(const sptr<AAFwk::SessionInfo> &sessionInfo);
-    void SetRequestId(const std::string &requestId);
+    /**
+     * @brief Atomically updates the sessionInfo/requestId pair of the current dialog session.
+     *
+     * Called from the main runner on every foreground path, while the terminate methods
+     * read the pair from napi/ani worker threads; updating both under one lock keeps the
+     * pair consistent (a reader never sees a new sessionInfo with a stale requestId).
+     */
+    void SetSessionInfo(const sptr<AAFwk::SessionInfo> &sessionInfo, const std::string &requestId);
 
     /**
      * @brief Destroys the current ukeyAuth extension ability, after reporting to certManager.
@@ -51,6 +59,9 @@ public:
     ErrCode TerminateSelfWithResultAndReport(int32_t resultCode, const AAFwk::Want &want);
 
 private:
+    /* guards sessionInfo_ + requestId_: written on the main runner (OnForeground/
+     * OnCommandWindow), read from napi/ani worker threads (TerminateSelf*) */
+    std::mutex sessionInfoMutex_;
     sptr<AAFwk::SessionInfo> sessionInfo_ = nullptr;
     std::string requestId_;
 };

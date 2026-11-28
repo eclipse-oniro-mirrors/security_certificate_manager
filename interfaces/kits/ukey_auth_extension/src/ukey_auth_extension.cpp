@@ -29,11 +29,11 @@ void InjectDialogSessionContext(const AAFwk::Want &want, const sptr<AAFwk::Sessi
     if (sessionInfo == nullptr || context == nullptr) {
         return;
     }
-    context->SetSessionInfo(sessionInfo);
     /* requestId must be injected on every foreground path: dialog launches
      * driven by OnCommandWindow never see OnForeground, and an empty
-     * requestId silently skips the result report to cert manager */
-    context->SetRequestId(want.GetStringParam("requestId"));
+     * requestId silently skips the result report to cert manager. The pair is
+     * set atomically because terminateSelf reads it from worker threads */
+    context->SetSessionInfo(sessionInfo, want.GetStringParam("requestId"));
 }
 } // namespace
 

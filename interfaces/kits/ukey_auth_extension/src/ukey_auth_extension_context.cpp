@@ -37,27 +37,45 @@ void ReportToCertManager(const std::string &requestId, int32_t resultCode)
 }
 } // namespace
 
-void UkeyAuthExtensionContext::SetSessionInfo(const sptr<AAFwk::SessionInfo> &sessionInfo)
+void UkeyAuthExtensionContext::SetSessionInfo(const sptr<AAFwk::SessionInfo> &sessionInfo,
+    const std::string &requestId)
 {
+    /* both members identify the same dialog session and are consumed as a pair by
+     * TerminateSelf*: swap them in one critical section so a concurrent reader can
+     * never observe a mixed (new sessionInfo, old requestId) state */
+    std::lock_guard<std::mutex> lock(sessionInfoMutex_);
     sessionInfo_ = sessionInfo;
-}
-
-void UkeyAuthExtensionContext::SetRequestId(const std::string &requestId)
-{
     requestId_ = requestId;
 }
 
 ErrCode UkeyAuthExtensionContext::TerminateSelf()
 {
     CM_LOG_D("begin");
-    ReportToCertManager(requestId_, 0);
+    std::string requestId;
+    {
+        /* snapshot under the lock, then report outside it: this runs on a worker
+         * thread and must not hold the lock across IPC, while a concurrent
+         * foreground swap on the main runner may retire the shared members */
+        std::lock_guard<std::mutex> lock(sessionInfoMutex_);
+        requestId = requestId_;
+    }
+    ReportToCertManager(requestId, 0);
     return UIExtensionContext::TerminateSelf();
 }
 
 ErrCode UkeyAuthExtensionContext::TerminateSelfWithResultAndReport(int32_t resultCode, const AAFwk::Want &want)
 {
     CM_LOG_D("begin");
-    ReportToCertManager(requestId_, resultCode);
+    std::string requestId;
+    sptr<AAFwk::SessionInfo> sessionInfo;
+    {
+        /* take the pair in one shot; the local sptr keeps a strong reference, so the
+         * session object outlives a concurrent swap on the main runner */
+        std::lock_guard<std::mutex> lock(sessionInfoMutex_);
+        requestId = requestId_;
+        sessionInfo = sessionInfo_;
+    }
+    ReportToCertManager(requestId, resultCode);
     ErrCode err = AAFwk::AbilityManagerClient::GetInstance()->TransferAbilityResultForExtension(
         GetToken(), resultCode, want);
     if (err != ERR_OK) {
@@ -77,7 +95,7 @@ ErrCode UkeyAuthExtensionContext::TerminateSelfWithResultAndReport(int32_t resul
         return AAFwk::INVALID_PARAMETERS_ERR;
     }
 #endif // SUPPORT_SCREEN
-    err = AAFwk::AbilityManagerClient::GetInstance()->TerminateUIExtensionAbility(sessionInfo_);
+    err = AAFwk::AbilityManagerClient::GetInstance()->TerminateUIExtensionAbility(sessionInfo);
     if (err != ERR_OK) {
         CM_LOG_E("TerminateUIExtensionAbility failed, err = %d", err);
     }
