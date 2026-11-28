@@ -647,8 +647,8 @@ static void RaceInstallUserCerts(const struct CmContext *context, const struct C
     if (subjectNum == 0) {
         return;
     }
-    constexpr int32_t INSTALL_ROUNDS = 90;
-    for (int32_t round = 0; round < INSTALL_ROUNDS; ++round) {
+    constexpr int32_t installRounds = 90;
+    for (int32_t round = 0; round < installRounds; ++round) {
         uint8_t raceUriBuf[MAX_LEN_URI] = { 0 };
         struct CmBlob raceUri = { sizeof(raceUriBuf), raceUriBuf };
         (void)CmInstallUserCert(context, &certSources[round % subjectNum], certAlias, 0, &raceUri);
@@ -665,6 +665,35 @@ static void VerifyNoOrphanRdbRows(const std::vector<std::string> &uris)
         (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
         ASSERT_EQ(QueryCertProperty(uri.c_str(), &prop), CM_SUCCESS);
         EXPECT_STREQ(prop.uri, "") << "orphan rdb row survived the user removal cleanup: " << uri;
+    }
+}
+
+/* One synchronous pass over every subject first: it warms up the store
+ * trees and yields the uri every later round of that subject reuses. */
+static void WarmUpInstallSubjects(const struct CmContext *context, const struct CmBlob *certSources,
+    uint32_t subjectNum, const struct CmBlob *certAlias, std::vector<std::string> &uris)
+{
+    for (uint32_t subject = 0; subject < subjectNum; ++subject) {
+        uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+        struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
+        ASSERT_EQ(CmInstallUserCert(context, &certSources[subject], certAlias, 0, &certUri), CM_SUCCESS)
+            << "warm up install failed for subject " << subject;
+        uris.emplace_back(reinterpret_cast<char *>(uriBuf));
+        TrackRdbUri(uris.back());
+    }
+}
+
+/* At rest every uri is either fully installed or fully removed: a row
+ * without its file or a file without its row is a torn interleave. */
+static void VerifyRowFileConsistency(const std::string &uidDir, const std::vector<std::string> &uris)
+{
+    for (const auto &uri : uris) {
+        struct CertProperty prop;
+        (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
+        ASSERT_EQ(QueryCertProperty(uri.c_str(), &prop), CM_SUCCESS);
+        const bool rowPresent = (strcmp(prop.uri, "") != 0);
+        const bool filePresent = (CmIsFileExist(uidDir.c_str(), uri.c_str()) == CMR_OK);
+        EXPECT_EQ(rowPresent, filePresent) << "torn state for " << uri;
     }
 }
 
@@ -689,27 +718,20 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoConcurrent_001, TestS
         { strlen(g_certData06) + 1, reinterpret_cast<uint8_t *>(g_certData06) },
         { sizeof(g_certData07), const_cast<uint8_t *>(g_certData07) },
     };
-    constexpr uint32_t SUBJECT_NUM = sizeof(certSources) / sizeof(certSources[0]);
+    constexpr uint32_t subjectNum = sizeof(certSources) / sizeof(certSources[0]);
     uint8_t aliasData[] = "";
     struct CmBlob emptyAlias = { sizeof(aliasData), aliasData };
 
     /* one synchronous pass over every subject first: it warms up the store
      * trees and yields the uri every later round of that subject reuses */
     std::vector<std::string> uris;
-    for (uint32_t subject = 0; subject < SUBJECT_NUM; ++subject) {
-        uint8_t uriBuf[MAX_LEN_URI] = { 0 };
-        struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
-        ASSERT_EQ(CmInstallUserCert(&installCtx, &certSources[subject], &emptyAlias, 0, &certUri), CM_SUCCESS)
-            << "warm up install failed for subject " << subject;
-        uris.emplace_back(reinterpret_cast<char *>(uriBuf));
-        TrackRdbUri(uris.back());
-    }
+    WarmUpInstallSubjects(&installCtx, certSources, subjectNum, &emptyAlias, uris);
 
     /* the install thread and the user removed event thread interleave like
      * an ipc worker against the common event subscriber */
     std::atomic<bool> installDone = false;
     std::thread installer([&installCtx, &certSources, &emptyAlias, &installDone]() {
-        RaceInstallUserCerts(&installCtx, certSources, SUBJECT_NUM, &emptyAlias);
+        RaceInstallUserCerts(&installCtx, certSources, subjectNum, &emptyAlias);
         installDone = true;
     });
     const struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
@@ -758,26 +780,19 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineUninstallUserCertConcurrent_001, TestS
         { strlen(g_certData06) + 1, reinterpret_cast<uint8_t *>(g_certData06) },
         { sizeof(g_certData07), const_cast<uint8_t *>(g_certData07) },
     };
-    constexpr uint32_t SUBJECT_NUM = sizeof(certSources) / sizeof(certSources[0]);
+    constexpr uint32_t subjectNum = sizeof(certSources) / sizeof(certSources[0]);
     uint8_t aliasData[] = "";
     struct CmBlob emptyAlias = { sizeof(aliasData), aliasData };
 
     /* warm-up pass: learn the deterministic uri of every subject */
     std::vector<std::string> uris;
-    for (uint32_t subject = 0; subject < SUBJECT_NUM; ++subject) {
-        uint8_t uriBuf[MAX_LEN_URI] = { 0 };
-        struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
-        ASSERT_EQ(CmInstallUserCert(&storeCtx, &certSources[subject], &emptyAlias, 0, &certUri), CM_SUCCESS)
-            << "warm up install failed for subject " << subject;
-        uris.emplace_back(reinterpret_cast<char *>(uriBuf));
-        TrackRdbUri(uris.back());
-    }
+    WarmUpInstallSubjects(&storeCtx, certSources, subjectNum, &emptyAlias, uris);
 
     std::atomic<bool> installDone = false;
-    constexpr int32_t INSTALL_ROUNDS = 90;
+    constexpr int32_t installRounds = 90;
     std::thread installer([&storeCtx, &certSources, &emptyAlias, &installDone]() {
-        for (int32_t round = 0; round < INSTALL_ROUNDS; ++round) {
-            for (uint32_t subject = 0; subject < SUBJECT_NUM; ++subject) {
+        for (int32_t round = 0; round < installRounds; ++round) {
+            for (uint32_t subject = 0; subject < subjectNum; ++subject) {
                 uint8_t uriBuf[MAX_LEN_URI] = { 0 };
                 struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
                 (void)CmInstallUserCert(&storeCtx, &certSources[subject], &emptyAlias, 0, &certUri);
@@ -797,14 +812,7 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineUninstallUserCertConcurrent_001, TestS
      * without its file or a file without its row is a torn interleave */
     const std::string uidDir = std::string(USER_CA_STORE) + std::to_string(TEST_UE_USER) + "/" +
         std::to_string(TEST_UE_UID);
-    for (const auto &uri : uris) {
-        struct CertProperty prop;
-        (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
-        ASSERT_EQ(QueryCertProperty(uri.c_str(), &prop), CM_SUCCESS);
-        const bool rowPresent = (strcmp(prop.uri, "") != 0);
-        const bool filePresent = (CmIsFileExist(uidDir.c_str(), uri.c_str()) == CMR_OK);
-        EXPECT_EQ(rowPresent, filePresent) << "torn state for " << uri;
-    }
+    VerifyRowFileConsistency(uidDir, uris);
 
     /* quiesce with both threads joined: the event cleanup walks the
      * directory tree, so an orphan row that no file points to anymore is
@@ -897,8 +905,8 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoAppCertConcurrent_001
     std::vector<std::string> credUris(aliases.size());
     std::atomic<bool> installDone = false;
     std::thread installer([&context, &aliases, &credUris, &installDone]() {
-        constexpr int32_t INSTALL_ROUNDS = 90;
-        for (int32_t round = 0; round < INSTALL_ROUNDS; ++round) {
+        constexpr int32_t installRounds = 90;
+        for (int32_t round = 0; round < installRounds; ++round) {
             const uint32_t slot = round % aliases.size();
             uint8_t uriBuf[MAX_LEN_URI] = { 0 };
             struct CmBlob keyUri = { sizeof(uriBuf), uriBuf };
@@ -1076,8 +1084,8 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineInstallMultiUserCertLock_001, TestSize
     uint8_t aliasBuf[MAX_LEN_CERT_ALIAS] = { 0 };
     ASSERT_EQ(strcpy_s(reinterpret_cast<char *>(aliasBuf), sizeof(aliasBuf), "MultiLock"), EOK);
     struct CmBlob certAlias = { sizeof("MultiLock"), aliasBuf };
-    constexpr uint32_t MULTI_CERT_SLOTS = 16; /* the p7b chain stays below this */
-    const uint32_t outSize = sizeof(uint32_t) + MULTI_CERT_SLOTS * MAX_LEN_URI;
+    constexpr uint32_t multiCertSlots = 16; /* the p7b chain stays below this */
+    const uint32_t outSize = sizeof(uint32_t) + multiCertSlots * MAX_LEN_URI;
     std::vector<uint8_t> outData(outSize, 0);
     struct CmBlob certUri = { outSize, outData.data() };
 
