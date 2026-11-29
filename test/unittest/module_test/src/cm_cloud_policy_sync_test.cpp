@@ -34,14 +34,14 @@ namespace {
 std::vector<std::string> g_callOrder;
 
 /* results the stubs hand back and the versions they advertise */
-bool g_selfHealResult = true;
+bool g_prepareVersionResult = true;
 bool g_queryResult = true;
 bool g_fetchResult = true;
 bool g_extractResult = true;
 bool g_publishResult = true;
 bool g_writeVersionResult = true;
-uint64_t g_localVersion = 0;
-uint64_t g_cloudVersion = 0;
+std::string g_localVersion = "0";
+std::string g_cloudVersion = "0";
 
 /* what the orchestration handed to the steps, for argument assertions */
 uint32_t g_fetchSceneCmdId = 0;
@@ -52,7 +52,7 @@ uint32_t g_extractZipSize = 0;
 std::string g_publishSrcPath;
 std::string g_publishDestName;
 mode_t g_publishMode = 0;
-uint64_t g_writtenVersion = 0;
+std::string g_writtenVersion = "";
 int32_t g_writeVersionCallCount = 0;
 
 /* sentinel of the TmpDirPath stub: proves the publish source path is
@@ -65,14 +65,14 @@ constexpr uint32_t STUB_ZIP_SIZE = 16;
 void ResetStubs(void)
 {
     g_callOrder.clear();
-    g_selfHealResult = true;
+    g_prepareVersionResult = true;
     g_queryResult = true;
     g_fetchResult = true;
     g_extractResult = true;
     g_publishResult = true;
     g_writeVersionResult = true;
-    g_localVersion = 0;
-    g_cloudVersion = 0;
+    g_localVersion = "0";
+    g_cloudVersion = "0";
     g_fetchSceneCmdId = 0;
     g_extractMemberName = "";
     g_extractDestDir = "";
@@ -81,7 +81,7 @@ void ResetStubs(void)
     g_publishSrcPath = "";
     g_publishDestName = "";
     g_publishMode = 0;
-    g_writtenVersion = 0;
+    g_writtenVersion = "";
     g_writeVersionCallCount = 0;
 }
 
@@ -104,22 +104,22 @@ int32_t RecordEventPublish(void)
  * flags let a suite fail any single step; taking no service identity
  * and touching no file system is itself part of the contract */
 
-int32_t CmCloudStoreSelfHealPreset(void)
+int32_t CmCloudStorePrepareVersionFile(void)
 {
-    g_callOrder.push_back("selfheal");
-    return g_selfHealResult ? CM_SUCCESS : CMR_ERROR;
+    g_callOrder.push_back("prepareversion");
+    return g_prepareVersionResult ? CM_SUCCESS : CMR_ERROR;
 }
 
-int32_t CmCloudStoreReadVersion(uint64_t &version)
+int32_t CmCloudStoreReadVersion(std::string &version)
 {
     g_callOrder.push_back("read");
     version = g_localVersion;
     return CM_SUCCESS;
 }
 
-int32_t CmCloudStoreWriteVersion(uint64_t version)
+int32_t CmCloudStoreWriteVersion(const std::string &version)
 {
-    g_callOrder.push_back("writeversion:" + std::to_string(version));
+    g_callOrder.push_back("writeversion:" + version);
     g_writtenVersion = version;
     ++g_writeVersionCallCount;
     return g_writeVersionResult ? CM_SUCCESS : CMR_ERROR;
@@ -153,7 +153,7 @@ int32_t CmCloudStorePublishFile(const std::string &srcPath, const char *destName
     return g_publishResult ? CM_SUCCESS : CMR_ERROR;
 }
 
-int32_t CmCloudQuerySettingVersion(uint64_t &versionOut)
+int32_t CmCloudQuerySettingVersion(std::string &versionOut)
 {
     g_callOrder.push_back("query");
     if (!g_queryResult) {
@@ -236,7 +236,7 @@ HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenQueryFails, TestSize.Level0)
     CmCloudPolicySyncTask();
 
     const std::vector<std::string> expectedOrder = {
-        "selfheal",
+        "prepareversion",
         "read",
         "query",
     };
@@ -251,13 +251,37 @@ HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenQueryFails, TestSize.Level0)
 */
 HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenGateNotMet, TestSize.Level0)
 {
-    g_localVersion = 5;
-    g_cloudVersion = 5;
+    g_localVersion = "202611279";
+    g_cloudVersion = "202611279";
 
     CmCloudPolicySyncTask();
 
     const std::vector<std::string> expectedOrder = {
-        "selfheal",
+        "prepareversion",
+        "read",
+        "query",
+    };
+    EXPECT_EQ(g_callOrder, expectedOrder);
+    EXPECT_EQ(g_writeVersionCallCount, 0);
+}
+
+/**
+* @tc.name: TaskQuietEndsWhenCloudVersionRollsBack
+* @tc.desc: the gate is a plain lexicographic order, so a cloud version
+*           ordering below the local one ends quietly and keeps the
+*           newer local policy published
+*/
+HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenCloudVersionRollsBack, TestSize.Level0)
+{
+    /* the cloud version orders below the local one: the gate holds
+     * and the local policy stays */
+    g_localVersion = "202611281";
+    g_cloudVersion = "202611279";
+
+    CmCloudPolicySyncTask();
+
+    const std::vector<std::string> expectedOrder = {
+        "prepareversion",
         "read",
         "query",
     };
@@ -274,13 +298,13 @@ HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenGateNotMet, TestSize.Level0)
 HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenFetchFails, TestSize.Level0)
 {
     g_fetchResult = false;
-    g_localVersion = 0;
-    g_cloudVersion = 9;
+    g_localVersion = "2026112710";
+    g_cloudVersion = "2026112711";
 
     CmCloudPolicySyncTask();
 
     const std::vector<std::string> expectedOrder = {
-        "selfheal",
+        "prepareversion",
         "read",
         "query",
         "cleanup",
@@ -302,13 +326,13 @@ HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenFetchFails, TestSize.Level0)
 HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenExtractFails, TestSize.Level0)
 {
     g_extractResult = false;
-    g_localVersion = 0;
-    g_cloudVersion = 9;
+    g_localVersion = "2026112710";
+    g_cloudVersion = "2026112711";
 
     CmCloudPolicySyncTask();
 
     const std::vector<std::string> expectedOrder = {
-        "selfheal",
+        "prepareversion",
         "read",
         "query",
         "cleanup",
@@ -330,13 +354,13 @@ HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenExtractFails, TestSize.Level0)
 HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenPublishFails, TestSize.Level0)
 {
     g_publishResult = false;
-    g_localVersion = 0;
-    g_cloudVersion = 9;
+    g_localVersion = "2026112710";
+    g_cloudVersion = "2026112711";
 
     CmCloudPolicySyncTask();
 
     const std::vector<std::string> expectedOrder = {
-        "selfheal",
+        "prepareversion",
         "read",
         "query",
         "cleanup",
@@ -359,13 +383,13 @@ HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenPublishFails, TestSize.Level0)
 HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenWriteVersionFails, TestSize.Level0)
 {
     g_writeVersionResult = false;
-    g_localVersion = 0;
-    g_cloudVersion = 9;
+    g_localVersion = "2026112710";
+    g_cloudVersion = "2026112711";
 
     CmCloudPolicySyncTask();
 
     const std::vector<std::string> expectedOrder = {
-        "selfheal",
+        "prepareversion",
         "read",
         "query",
         "cleanup",
@@ -373,7 +397,7 @@ HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenWriteVersionFails, TestSize.Lev
         "fetch",
         "extract",
         "publish",
-        "writeversion:9",
+        "writeversion:2026112711",
         "cleanup",
     };
     EXPECT_EQ(g_callOrder, expectedOrder);
@@ -389,13 +413,13 @@ HWTEST_F(CmCloudPolicySyncTest, TaskQuietEndsWhenWriteVersionFails, TestSize.Lev
 */
 HWTEST_F(CmCloudPolicySyncTest, TaskSucceedsEndToEndWithStubs, TestSize.Level0)
 {
-    g_localVersion = 2;
-    g_cloudVersion = 9;
+    g_localVersion = "2026112710";
+    g_cloudVersion = "2026112711";
 
     CmCloudPolicySyncTask();
 
     const std::vector<std::string> expectedOrder = {
-        "selfheal",
+        "prepareversion",
         "read",
         "query",
         "cleanup",
@@ -403,7 +427,7 @@ HWTEST_F(CmCloudPolicySyncTest, TaskSucceedsEndToEndWithStubs, TestSize.Level0)
         "fetch",
         "extract",
         "publish",
-        "writeversion:9",
+        "writeversion:2026112711",
         "cleanup",
         "event",
     };
@@ -424,18 +448,18 @@ HWTEST_F(CmCloudPolicySyncTest, TaskSucceedsEndToEndWithStubs, TestSize.Level0)
 }
 
 /**
-* @tc.name: TaskSelfHealFailureAbortsEarly
-* @tc.desc: a failed preset self-heal ends the round with zero calls
+* @tc.name: TaskPrepareVersionFileFailureAbortsEarly
+* @tc.desc: a failed version file prepare ends the round with zero calls
 *           after it
 */
-HWTEST_F(CmCloudPolicySyncTest, TaskSelfHealFailureAbortsEarly, TestSize.Level0)
+HWTEST_F(CmCloudPolicySyncTest, TaskPrepareVersionFileFailureAbortsEarly, TestSize.Level0)
 {
-    g_selfHealResult = false;
+    g_prepareVersionResult = false;
 
     CmCloudPolicySyncTask();
 
     const std::vector<std::string> expectedOrder = {
-        "selfheal",
+        "prepareversion",
     };
     EXPECT_EQ(g_callOrder, expectedOrder);
     EXPECT_EQ(g_writeVersionCallCount, 0);
@@ -449,10 +473,10 @@ HWTEST_F(CmCloudPolicySyncTest, TaskSelfHealFailureAbortsEarly, TestSize.Level0)
 HWTEST_F(CmCloudPolicySyncTest, TaskRenewsUnloadAtStartAndEnd, TestSize.Level0)
 {
     /* the trailing renewal belongs to the completed round (brief flow),
-     * so the stubs must let this round run through: cloud newer than
-     * local passes the gate */
-    g_localVersion = 0;
-    g_cloudVersion = 9;
+     * so the stubs must let this round run through: a cloud version
+     * differing from the local one passes the gate */
+    g_localVersion = "0";
+    g_cloudVersion = "202611279";
 
     uint32_t renewalCount = 0;
     CmCloudPolicySyncSetUnloadRenewal([&renewalCount]() { ++renewalCount; });
@@ -473,8 +497,8 @@ HWTEST_F(CmCloudPolicySyncTest, TaskRenewsUnloadAtStartAndEnd, TestSize.Level0)
 HWTEST_F(CmCloudPolicySyncTest, StartDedupsWhileRoundInFlight, TestSize.Level0)
 {
     /* the round must pass the version gate so it runs to its end */
-    g_localVersion = 0;
-    g_cloudVersion = 9;
+    g_localVersion = "2026112710";
+    g_cloudVersion = "2026112711";
 
     CmCloudPolicySyncStart();
     EXPECT_EQ(g_addTaskCallCount, 1);
@@ -492,7 +516,7 @@ HWTEST_F(CmCloudPolicySyncTest, StartDedupsWhileRoundInFlight, TestSize.Level0)
     EXPECT_EQ(g_writeVersionCallCount, 1);
 
     const std::vector<std::string> expectedOrder = {
-        "selfheal",
+        "prepareversion",
         "read",
         "query",
         "cleanup",
@@ -500,7 +524,7 @@ HWTEST_F(CmCloudPolicySyncTest, StartDedupsWhileRoundInFlight, TestSize.Level0)
         "fetch",
         "extract",
         "publish",
-        "writeversion:9",
+        "writeversion:2026112711",
         "cleanup",
         "event",
     };
@@ -539,10 +563,10 @@ HWTEST_F(CmCloudPolicySyncTest, StartReleasesGateWhenPostRejected, TestSize.Leve
     ASSERT_EQ(g_pooledTasks.size(), 1);
 
     /* the posted task is the sync round itself: with the reset stubs
-     * (both versions 0) it ends quietly right after the version gate */
+     * (both versions "0") it ends quietly right after the version gate */
     RunAllPooledTasksOnce();
     const std::vector<std::string> expectedOrder = {
-        "selfheal",
+        "prepareversion",
         "read",
         "query",
     };

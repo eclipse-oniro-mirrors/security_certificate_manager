@@ -30,18 +30,20 @@ inline constexpr char CM_CLOUD_SETTINGS_KEYWORD[] =
     "certManagerConfig_com.huawei.certmanager.certRevocationPolicy_config";
 
 /*
- * The sync gate: a download round is needed only when the cloud advertises
- * a strictly newer version than the published local one. Equal versions
- * (the steady state) and stale cloud values (a rollback or a replayed
- * push) must not trigger a sync.
+ * The sync gate: a plain lexicographic order (strcmp semantics) over
+ * the version strings -- byte order is numeric order for the version
+ * shape. The round runs only when the cloud version is strictly newer
+ * than the published local one, so a cloud rollback keeps the newer
+ * local policy and equal versions (the steady state) gate out.
  *
  * @param cloudVersion the version parsed from the settings VALUE
  * @param localVersion the version of the published local policy
- * @return true when cloudVersion is strictly greater than localVersion
+ * @return true when the cloud version orders above the local one and
+ *         a round must run
  */
-inline bool CmCloudVersionNeedsSync(uint64_t cloudVersion, uint64_t localVersion)
+inline bool CmCloudVersionNeedsSync(const std::string &cloudVersion, const std::string &localVersion)
 {
-    return cloudVersion > localVersion;
+    return cloudVersion.compare(localVersion) > 0;
 }
 
 /*
@@ -62,6 +64,6 @@ inline bool CmCloudVersionNeedsSync(uint64_t cloudVersion, uint64_t localVersion
  * @return CM_SUCCESS with versionOut set, or a negative CmErrorCode when
  *         any step of the query fails or the VALUE does not parse
  */
-int32_t CmCloudQuerySettingVersion(uint64_t &versionOut);
+int32_t CmCloudQuerySettingVersion(std::string &versionOut);
 
 #endif /* CM_CLOUD_SETTING_HELPER_H */

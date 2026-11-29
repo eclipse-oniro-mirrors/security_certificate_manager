@@ -686,7 +686,7 @@ int32_t CmGetCertListInfo(const struct CmContext *context, uint32_t store,
     return ret;
 }
 
-#define CM_CERT_STORE_VERSION_FILE "/system/etc/security/certStore.cfg"
+#define CM_CERT_STORE_VERSION_FILE "/system/etc/security/cert_manager/certificates/certStore.cfg"
 
 /* Judge algorithm by the cert store directory path: GM certs reside under
  * SYSTEM_CA_STORE_GM ("/system/etc/security/certificates_gm/"), international

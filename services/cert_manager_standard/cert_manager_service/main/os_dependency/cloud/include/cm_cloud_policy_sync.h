@@ -42,9 +42,12 @@ void CmCloudPolicySyncSetUnloadRenewal(std::function<void()> renewal);
  * queued or running at any time (the store and zip modules serialize
  * their writers through the fixed tmp names and rely on that): a
  * trigger arriving while a round is in flight is absorbed, and a
- * rejected post releases the gate so the next trigger retries. The
- * running round re-reads the cloud version after the trigger, so the
- * absorbed trigger's data is still picked up.
+ * rejected post releases the gate so the next trigger retries. A
+ * trigger absorbed while its round is still queued is covered: the
+ * round reads the cloud version when it starts. A trigger absorbed
+ * while its round is already running is dropped: that round has read
+ * the cloud version already, and the change the trigger carries is
+ * only picked up by the next trigger.
  */
 void CmCloudPolicySyncStart(void);
 
@@ -52,13 +55,14 @@ void CmCloudPolicySyncStart(void);
  * One full sync round, exported for the module test to drive directly
  * (never on the SA path itself except through the pool):
  *  1. renew the unload timer
- *  2. CmCloudStoreSelfHealPreset (a failure ends the round; the preset
- *     itself never publishes the update event)
- *  3. CmCloudStoreReadVersion (never fails: malformed reads as 0)
+ *  2. CmCloudStorePrepareVersionFile (a failure ends the round; the
+ *     version file is not a policy change, so no update event)
+ *  3. CmCloudStoreReadVersion (never fails: malformed reads as "0")
  *  4. CmCloudQuerySettingVersion (a failure ends the round quietly,
  *     without fault reporting)
- *  5. the CmCloudVersionNeedsSync gate (equal or stale cloud versions
- *     end the round quietly)
+ *  5. the CmCloudVersionNeedsSync gate (a plain lexicographic order:
+ *     only a cloud version ordering above the local one runs one
+ *     round; an equal or lower one ends the round quietly)
  *  6. CmCloudStoreCleanupTmpDir + PrepareTmpDir (clear any residue of
  *     an interrupted round, then stage this download)
  *  7. CmHsdrFetchCloudZip(CLOUD_POLICY_SCENE) (a failure cleans the
@@ -66,7 +70,7 @@ void CmCloudPolicySyncStart(void);
  *  8. CmCloudZipExtractWhitelisted into the staging dir
  *  9. CmCloudStorePublishFile(tmp/<scene.zipMember>, scene.destFile,
  *     scene.destMode) - only now does the published policy change
- * 10. CmCloudStoreWriteVersion(cloudVersion) - the version advances
+ * 10. CmCloudStoreWriteVersion(cloudVersion) - the version is stored
  *     strictly after the file replacement, so a failure before this
  *     point makes the next trigger (SA start or HSDR_EVENT) re-run
  *     the whole round (idempotent convergence)

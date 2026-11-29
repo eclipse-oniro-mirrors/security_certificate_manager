@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include "cm_cloud_policy_store.h"
+#include "cm_cloud_setting_value.h"
 #include "cm_type.h"
 
 using namespace testing::ext;
@@ -49,11 +50,6 @@ const char *STASH_DIR = REVOCATION_CACHE_BASE ".cm_cloud_store_test_stash";
 /* the st_mode permission bits compared by the ownership-preservation
  * assertions */
 constexpr unsigned int MODE_PERM_MASK = 0777;
-
-/* the preset policy content, hardcoded here byte-for-byte so a wrong
- * constant in the header cannot make the exactness test vacuous */
-const char *PRESET_LINE_1 = "1,BD153ED7B0434F6886B17BCE8BBE84ED340C7132D702A8F4FA318F756ECBD6F3\n";
-const char *PRESET_LINE_2 = "1,8D417DB2DD8BF5E3084D1E3F196D583849D81BDD4C00C70B9D39369E96B8C782\n";
 
 constexpr uint32_t READ_CHUNK = 4096;
 constexpr mode_t MODE_0644 = 0644; /* published policy: readable by every consumer */
@@ -97,6 +93,17 @@ bool WriteFileString(const std::string &path, const std::string &content)
     size_t written = content.empty() ? 0 : fwrite(content.data(), 1, content.size(), fp);
     int closeRet = fclose(fp);
     return (written == content.size()) && (closeRet == 0);
+}
+
+/* the init boot jobs own the forceCheck directory: the service cfg
+ * mkdirs it (0701) at every boot before any SA can start, and this
+ * suite must not depend on the device having one; the cases that need
+ * a store create it exactly the way the cfg does */
+bool CreateStoreDir(void)
+{
+    /* idempotent like the boot command: an existing directory is fine */
+    return (mkdir(FORCE_CHECK_POLICY_DIR, S_IRWXU | S_IXOTH) == 0) ||
+        DirExists(FORCE_CHECK_POLICY_DIR);
 }
 
 /* depth-first removal of a file or (small) directory tree; lstat based, so
@@ -171,7 +178,7 @@ public:
             /* restore the stashed original: the rename keeps the inode, so
              * the cfg-created directory comes back with its original owner,
              * group, mode and content; a concurrent recreation of forceCheck
-             * (the service self-healing mid-run) loses to the stash */
+             * (the engine's status mkdir fallback) loses to the stash */
             if (DirExists(FORCE_CHECK_POLICY_DIR)) {
                 RemoveTree(FORCE_CHECK_POLICY_DIR);
             }
@@ -212,22 +219,16 @@ private:
 };
 
 /**
- * @tc.name: SelfHealCreatesAllThreeFiles
- * @tc.desc: from an empty forceCheck, self-heal creates the directory, the
- *           version file (0600, content "0") and the policy file (0644)
+ * @tc.name: PrepareVersionFileCreatesFreshCounter
+ * @tc.desc: with the store directory in place, prepare creates only the
+ *           version file (0600, content "0"): the policy file stays the
+ *           init boot jobs' business and is not created here
  */
-HWTEST_F(CmCloudPolicyStoreTest, SelfHealCreatesAllThreeFiles, testing::ext::TestSize.Level0)
+HWTEST_F(CmCloudPolicyStoreTest, PrepareVersionFileCreatesFreshCounter, testing::ext::TestSize.Level0)
 {
-    EXPECT_EQ(CmCloudStoreSelfHealPreset(), CM_SUCCESS);
+    ASSERT_TRUE(CreateStoreDir());
 
-    struct stat dirSt = {};
-    EXPECT_EQ(stat(FORCE_CHECK_POLICY_DIR, &dirSt), 0);
-    EXPECT_TRUE(S_ISDIR(dirSt.st_mode));
-
-    struct stat policySt = {};
-    ASSERT_EQ(stat(POLICY_PATH.c_str(), &policySt), 0);
-    EXPECT_TRUE(S_ISREG(policySt.st_mode));
-    EXPECT_EQ(policySt.st_mode & 0777, MODE_0644);
+    EXPECT_EQ(CmCloudStorePrepareVersionFile(), CM_SUCCESS);
 
     struct stat versionSt = {};
     ASSERT_EQ(stat(VERSION_PATH.c_str(), &versionSt), 0);
@@ -237,91 +238,161 @@ HWTEST_F(CmCloudPolicyStoreTest, SelfHealCreatesAllThreeFiles, testing::ext::Tes
     std::string version;
     ASSERT_TRUE(ReadFileString(VERSION_PATH, version));
     EXPECT_EQ(version, std::string("0"));
+
+    /* the policy file is the boot jobs' to seed, never the sync's */
+    EXPECT_FALSE(FileExists(POLICY_PATH));
 }
 
 /**
- * @tc.name: SelfHealWritesExactPresetLines
- * @tc.desc: the freshly healed policy file holds exactly the two preset
- *           lines, byte for byte, including both trailing newlines
+ * @tc.name: PrepareVersionFileFailsWhenStoreDirMissing
+ * @tc.desc: with forceCheck missing (the boot jobs never ran), prepare
+ *           fails and creates nothing: the directory is the jobs' to make
  */
-HWTEST_F(CmCloudPolicyStoreTest, SelfHealWritesExactPresetLines, testing::ext::TestSize.Level0)
+HWTEST_F(CmCloudPolicyStoreTest, PrepareVersionFileFailsWhenStoreDirMissing, testing::ext::TestSize.Level0)
 {
-    EXPECT_EQ(CmCloudStoreSelfHealPreset(), CM_SUCCESS);
+    /* the fixture stashed forceCheck away: the directory is missing here */
 
-    std::string content;
-    ASSERT_TRUE(ReadFileString(POLICY_PATH, content));
-    EXPECT_EQ(content, std::string(PRESET_LINE_1) + PRESET_LINE_2);
+    EXPECT_LT(CmCloudStorePrepareVersionFile(), 0);
+
+    /* nothing was created under the missing directory */
+    EXPECT_FALSE(DirExists(FORCE_CHECK_POLICY_DIR));
 }
 
 /**
- * @tc.name: SelfHealIdempotentKeepsExisting
- * @tc.desc: a policy file and version that already exist are left untouched:
- *           the marker content and the stored version survive a re-run
+ * @tc.name: PrepareVersionFileIdempotentKeepsExisting
+ * @tc.desc: a version file and a policy file that already exist are left
+ *           untouched: the stored version and the seeded policy bytes
+ *           survive a re-run
  */
-HWTEST_F(CmCloudPolicyStoreTest, SelfHealIdempotentKeepsExisting, testing::ext::TestSize.Level0)
+HWTEST_F(CmCloudPolicyStoreTest, PrepareVersionFileIdempotentKeepsExisting, testing::ext::TestSize.Level0)
 {
-    ASSERT_EQ(CmCloudStoreSelfHealPreset(), CM_SUCCESS);
+    ASSERT_TRUE(CreateStoreDir());
+    ASSERT_EQ(CmCloudStorePrepareVersionFile(), CM_SUCCESS);
+    ASSERT_EQ(CmCloudStoreWriteVersion("202611279"), CM_SUCCESS);
+    const std::string seeded = "1,POLICYSEEDEDBYTHEBOOTJOBS\n";
+    ASSERT_TRUE(WriteFileString(POLICY_PATH, seeded));
 
-    const std::string marker = "1,SELFSYNCKEEPSTHISEXISTINGPOLICYCONTENTINTACT\n";
-    ASSERT_TRUE(WriteFileString(POLICY_PATH, marker));
-    ASSERT_EQ(CmCloudStoreWriteVersion(42), CM_SUCCESS);
+    EXPECT_EQ(CmCloudStorePrepareVersionFile(), CM_SUCCESS);
 
-    EXPECT_EQ(CmCloudStoreSelfHealPreset(), CM_SUCCESS);
-
-    std::string content;
-    ASSERT_TRUE(ReadFileString(POLICY_PATH, content));
-    EXPECT_EQ(content, marker);
-    uint64_t version = 0;
+    std::string version;
     EXPECT_EQ(CmCloudStoreReadVersion(version), CM_SUCCESS);
-    EXPECT_EQ(version, 42u);
+    EXPECT_EQ(version, std::string("202611279"));
+    std::string content;
+    ASSERT_TRUE(ReadFileString(POLICY_PATH, content));
+    EXPECT_EQ(content, seeded);
 }
 
 /**
  * @tc.name: ReadVersionMissingReturnsZero
- * @tc.desc: a missing version.cfg reads as version 0 with CM_SUCCESS: the
- *           sync keeps gating on "no cloud content yet"
+ * @tc.desc: a missing version.cfg reads as version "0" with CM_SUCCESS:
+ *           the sync keeps gating on "no cloud content yet"
  */
 HWTEST_F(CmCloudPolicyStoreTest, ReadVersionMissingReturnsZero, testing::ext::TestSize.Level0)
 {
     /* the fixture removed the version file; nothing here re-creates it */
-    uint64_t version = 12345; /* sentinel: the call must overwrite it */
+    std::string version = "sentinel"; /* the call must overwrite it */
     EXPECT_EQ(CmCloudStoreReadVersion(version), CM_SUCCESS);
-    EXPECT_EQ(version, 0u);
+    EXPECT_EQ(version, std::string("0"));
 }
 
 /**
  * @tc.name: ReadVersionGarbageReturnsZero
- * @tc.desc: a malformed ("abc") or empty version.cfg reads as version 0
+ * @tc.desc: an empty, whitespace-only, control-byte or oversized
+ *           version.cfg reads as "0": the version is an opaque string
+ *           bounded to printable ASCII, so content the service would
+ *           never write is corruption and keeps the sync gating fresh
  */
 HWTEST_F(CmCloudPolicyStoreTest, ReadVersionGarbageReturnsZero, testing::ext::TestSize.Level0)
 {
-    /* the fixture removed forceCheck; self-heal recreates the version file
-     * this case overwrites with malformed content */
-    ASSERT_EQ(CmCloudStoreSelfHealPreset(), CM_SUCCESS);
+    /* the fixture removed forceCheck; the store dir is recreated here and
+     * the version file this case overwrites with malformed content */
+    ASSERT_TRUE(CreateStoreDir());
+    ASSERT_EQ(CmCloudStorePrepareVersionFile(), CM_SUCCESS);
+
+    std::string version = "sentinel";
+    ASSERT_TRUE(WriteFileString(VERSION_PATH, "")); /* empty file */
+    EXPECT_EQ(CmCloudStoreReadVersion(version), CM_SUCCESS);
+    EXPECT_EQ(version, std::string("0"));
+
+    ASSERT_TRUE(WriteFileString(VERSION_PATH, " \t\n ")); /* whitespace only */
+    version = "sentinel";
+    EXPECT_EQ(CmCloudStoreReadVersion(version), CM_SUCCESS);
+    EXPECT_EQ(version, std::string("0"));
+
+    ASSERT_TRUE(WriteFileString(VERSION_PATH, "ab cd")); /* embedded space */
+    version = "sentinel";
+    EXPECT_EQ(CmCloudStoreReadVersion(version), CM_SUCCESS);
+    EXPECT_EQ(version, std::string("0"));
+
+    ASSERT_TRUE(WriteFileString(VERSION_PATH, "a\x01" "b")); /* control byte */
+    version = "sentinel";
+    EXPECT_EQ(CmCloudStoreReadVersion(version), CM_SUCCESS);
+    EXPECT_EQ(version, std::string("0"));
+
+    /* one byte past the store bound: oversized without parsing */
+    ASSERT_TRUE(WriteFileString(VERSION_PATH, std::string(CM_CLOUD_VERSION_MAX_LEN + 1, '7')));
+    version = "sentinel";
+    EXPECT_EQ(CmCloudStoreReadVersion(version), CM_SUCCESS);
+    EXPECT_EQ(version, std::string("0"));
+}
+
+/**
+ * @tc.name: ReadVersionReturnsOpaqueContentVerbatim
+ * @tc.desc: the version is an opaque string: non-digit content reads
+ *           back verbatim (only the printable-ASCII shape is
+ *           enforced, no numeric interpretation), so any cloud-pushed
+ *           version round-trips exactly
+ */
+HWTEST_F(CmCloudPolicyStoreTest, ReadVersionReturnsOpaqueContentVerbatim, testing::ext::TestSize.Level0)
+{
+    ASSERT_TRUE(CreateStoreDir());
 
     ASSERT_TRUE(WriteFileString(VERSION_PATH, "abc"));
-    uint64_t version = 12345;
+    std::string version = "sentinel";
     EXPECT_EQ(CmCloudStoreReadVersion(version), CM_SUCCESS);
-    EXPECT_EQ(version, 0u);
+    EXPECT_EQ(version, std::string("abc"));
 
-    ASSERT_TRUE(WriteFileString(VERSION_PATH, "")); /* empty file */
-    version = 12345;
+    ASSERT_TRUE(WriteFileString(VERSION_PATH, "5"));
+    version = "sentinel";
     EXPECT_EQ(CmCloudStoreReadVersion(version), CM_SUCCESS);
-    EXPECT_EQ(version, 0u);
+    EXPECT_EQ(version, std::string("5"));
 }
 
 /**
  * @tc.name: VersionWriteReadRoundTrip
- * @tc.desc: a written version reads back unchanged
+ * @tc.desc: a written version reads back byte-identical: the version
+ *           is an opaque string to the store, so even a length change
+ *           or a leading zero round-trips as stored bytes, never a
+ *           numeric re-formatting. Note "202611279" -> "2026112710"
+ *           is an ILLEGAL sequence evolution (a legal one keeps the
+ *           sequence width and orders correctly under strcmp); the
+ *           pair appears only to pin the byte-faithful storage, not
+ *           to bless the evolution
  */
 HWTEST_F(CmCloudPolicyStoreTest, VersionWriteReadRoundTrip, testing::ext::TestSize.Level0)
 {
     /* write targets forceCheck and does not create the dir itself */
-    ASSERT_EQ(CmCloudStoreSelfHealPreset(), CM_SUCCESS);
-    ASSERT_EQ(CmCloudStoreWriteVersion(7), CM_SUCCESS);
-    uint64_t version = 0;
+    ASSERT_TRUE(CreateStoreDir());
+
+    ASSERT_EQ(CmCloudStoreWriteVersion("202611279"), CM_SUCCESS);
+    std::string version;
     ASSERT_EQ(CmCloudStoreReadVersion(version), CM_SUCCESS);
-    EXPECT_EQ(version, 7u);
+    EXPECT_EQ(version, std::string("202611279"));
+
+    /* the illegal sequence evolution (the width changed): the store
+     * keeps even this pair byte-faithful -- it never judges evolution
+     * legality, so an evolution the cloud must not produce still
+     * round-trips as stored bytes */
+    ASSERT_EQ(CmCloudStoreWriteVersion("2026112710"), CM_SUCCESS);
+    version = "sentinel";
+    ASSERT_EQ(CmCloudStoreReadVersion(version), CM_SUCCESS);
+    EXPECT_EQ(version, std::string("2026112710"));
+
+    /* a leading zero is preserved: the exact bytes are the identity */
+    ASSERT_EQ(CmCloudStoreWriteVersion("02026112710"), CM_SUCCESS);
+    version = "sentinel";
+    ASSERT_EQ(CmCloudStoreReadVersion(version), CM_SUCCESS);
+    EXPECT_EQ(version, std::string("02026112710"));
 }
 
 /**
@@ -331,13 +402,35 @@ HWTEST_F(CmCloudPolicyStoreTest, VersionWriteReadRoundTrip, testing::ext::TestSi
 HWTEST_F(CmCloudPolicyStoreTest, WriteVersionCreatesMode0600, testing::ext::TestSize.Level0)
 {
     /* write targets forceCheck and does not create the dir itself */
-    ASSERT_EQ(CmCloudStoreSelfHealPreset(), CM_SUCCESS);
-    ASSERT_EQ(CmCloudStoreWriteVersion(3), CM_SUCCESS);
+    ASSERT_TRUE(CreateStoreDir());
+    ASSERT_EQ(CmCloudStoreWriteVersion("3"), CM_SUCCESS);
 
     struct stat st = {};
     ASSERT_EQ(stat(VERSION_PATH.c_str(), &st), 0);
     EXPECT_TRUE(S_ISREG(st.st_mode));
     EXPECT_EQ(st.st_mode & 0777, MODE_0600);
+}
+
+/**
+ * @tc.name: WriteVersionRejectsMalformed
+ * @tc.desc: an empty, whitespace-carrying or oversized version string
+ *           is refused with CMR_ERROR_INVALID_ARGUMENT and nothing
+ *           lands on disk: the write accepts exactly the shape the
+ *           settings parse bound the version to
+ */
+HWTEST_F(CmCloudPolicyStoreTest, WriteVersionRejectsMalformed, testing::ext::TestSize.Level0)
+{
+    /* write targets forceCheck and does not create the dir itself */
+    ASSERT_TRUE(CreateStoreDir());
+
+    EXPECT_EQ(CmCloudStoreWriteVersion(""), CMR_ERROR_INVALID_ARGUMENT); /* empty */
+    EXPECT_EQ(CmCloudStoreWriteVersion("ab cd"), CMR_ERROR_INVALID_ARGUMENT); /* space */
+    EXPECT_EQ(CmCloudStoreWriteVersion("a\nb"), CMR_ERROR_INVALID_ARGUMENT); /* control */
+    EXPECT_EQ(CmCloudStoreWriteVersion(std::string(CM_CLOUD_VERSION_MAX_LEN + 1, '7')),
+        CMR_ERROR_INVALID_ARGUMENT); /* one byte past the bound */
+
+    /* no rejected value ever reached the disk */
+    EXPECT_FALSE(FileExists(VERSION_PATH));
 }
 
 /**
@@ -348,10 +441,10 @@ HWTEST_F(CmCloudPolicyStoreTest, WriteVersionCreatesMode0600, testing::ext::Test
 HWTEST_F(CmCloudPolicyStoreTest, PublishFileReplacesAtomically, testing::ext::TestSize.Level0)
 {
     /* publish targets forceCheck and does not create the directory itself */
-    ASSERT_EQ(CmCloudStoreSelfHealPreset(), CM_SUCCESS);
+    ASSERT_TRUE(CreateStoreDir());
     ASSERT_TRUE(WriteFileString(POLICY_PATH, "old content\n"));
 
-    const std::string fresh = std::string(PRESET_LINE_1) + PRESET_LINE_2;
+    const std::string fresh = "1,FRESHPUBLISHEDPOLICYCONTENT\n";
     ASSERT_TRUE(WriteFileString(SRC_PATH, fresh));
     /* an odd source mode proves the published mode comes from the argument,
      * not from the source file */

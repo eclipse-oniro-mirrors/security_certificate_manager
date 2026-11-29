@@ -381,6 +381,17 @@ void CertManagerService::OnStart(const SystemAbilityOnDemandReason& startReason)
 
     if (runningState_ == STATE_RUNNING) {
         CM_LOG_I("CertManagerService has already Started");
+        /* an OnStart re-entry (an on-demand start reason arriving while
+         * the SA is alive) still re-kicks the cloud policy sync round,
+         * not only the first start. The single-flight gate keeps rounds
+         * from stacking: a re-entry arriving while a round is still
+         * queued is covered (the round reads the cloud version when it
+         * starts), while a re-entry arriving while a round is already
+         * running is dropped -- that round has read the cloud version
+         * already, and the change the re-entry carries is only picked
+         * up by the next trigger (a later re-entry, an SA restart or
+         * an HSDR event) */
+        CmCloudPolicySyncStart();
         return;
     }
 
