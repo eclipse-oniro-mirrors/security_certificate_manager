@@ -80,6 +80,16 @@ public:
     static AccessTokenID GetNativeTokenIdFromProcess(const std::string& process);
     static AccessTokenIDEx SetupHapAndAllocateToken();
     static AccessTokenIDEx SetupHapAndAllocateToken(const std::vector<std::string> permissionList);
+    /*
+     * Unlink sqlite residue (cert_manager.db and its -wal/-shm/-compare/-dwr
+     * companions) left in the cert_manager_service rdb directory by
+     * engine-direct suites that open the service rdb in-process. Only files
+     * owned by the calling uid are removed, so the on-demand SA's own
+     * database is never touched. Engine-direct suites call this in their
+     * TearDownTestCase, and every SA-dependent suite calls it in its
+     * SetUpTestCase before the first IPC can wake the SA.
+     */
+    static void CleanupRdbResidue();
 };
 
 void FreeCMBlobData(struct CmBlob *blob);

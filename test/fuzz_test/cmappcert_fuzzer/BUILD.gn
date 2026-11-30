@@ -22,6 +22,12 @@ ohos_fuzztest("CmAppCertFuzzTest") {
   module_out_path = module_output_path
   fuzz_config_file = "${cert_manager_root_dir}/test/fuzz_test/cmappcert_fuzzer"
 
+  # only for CertManagerInitialize()'s declaration; the symbol itself binds to
+  # the libcert_manager_service.z.so export, keeping a single engine state
+  include_dirs = [
+    "${cert_manager_root_dir}/services/cert_manager_standard/cert_manager_engine/main/core/include",
+  ]
+
   cflags = [
     "-g",
     "-O0",
