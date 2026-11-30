@@ -21,32 +21,51 @@
 #include "cm_ipc_client_serialization.h"
 #include "cm_ipc_service.h"
 #include "cm_param.h"
+#include "cert_manager.h"
 #include "cert_manager_api.h"
 #include "cm_type.h"
 
 using namespace CmFuzzTest;
 namespace OHOS {
-    constexpr uint32_t TEST_USERID = 100;
+    /* keep INIT_INVALID_VALUE so the service derives the caller user id itself,
+     * exactly like the real CmClientInstallAppCert ipc request does */
+    constexpr uint32_t TEST_USERID = INIT_INVALID_VALUE;
     constexpr uint32_t MIN_DATA_USE_TIME = 4;
     static bool InstallAppCert(uint8_t *tmpData, uint32_t *remainSize, uint32_t *offset, uint32_t store,
         struct CmBlob *keyUri)
     {
         uint8_t certAliasBuf[] = "keyA";
         struct CmBlob certAlias = { sizeof(certAliasBuf), certAliasBuf };
+
+        struct CmBlob appCert = { 0, nullptr };
+        struct CmBlob appCertPwd = { 0, nullptr };
+        if (!GetCmBlobFromBuffer(tmpData, remainSize, offset, &appCert) ||
+            !GetCmBlobFromBuffer(tmpData, remainSize, offset, &appCertPwd)) {
+            /* fall back to the built-in 2048-bit sample so existing corpus files keep working */
+            appCert.size = sizeof(g_rsa2048P12CertInfo);
+            appCert.data = const_cast<uint8_t *>(g_rsa2048P12CertInfo);
+            appCertPwd.size = sizeof(g_certPwd);
+            appCertPwd.data = const_cast<uint8_t *>(g_certPwd);
+        }
+
         if (TenPercentChanceOfBeingTrue(tmpData, remainSize, offset)) {
             if (!GetCmBlobFromBuffer(tmpData, remainSize, offset, keyUri)) {
                 return false;
             }
         }
-
-        const struct CmBlob appCert = { sizeof(g_rsa2048P12CertInfo), const_cast<uint8_t *>(g_rsa2048P12CertInfo) };
-        const struct CmBlob appCertPwd = { sizeof(g_certPwd), const_cast<uint8_t *>(g_certPwd) };
+        /* mirror the nine params CmClientInstallAppCert serializes, otherwise
+         * the service side param parsing rejects the request before the engine runs */
+        struct CmBlob appCertPrivKey = { 0, nullptr };
         struct CmParam params01[] = {
             { .tag = CM_TAG_PARAM0_BUFFER, .blob = appCert },
             { .tag = CM_TAG_PARAM1_BUFFER, .blob = appCertPwd },
             { .tag = CM_TAG_PARAM2_BUFFER, .blob = certAlias },
+            { .tag = CM_TAG_PARAM3_BUFFER, .blob = appCertPrivKey },
             { .tag = CM_TAG_PARAM0_UINT32, .uint32Param = store },
             { .tag = CM_TAG_PARAM1_UINT32, .uint32Param = TEST_USERID },
+            { .tag = CM_TAG_PARAM2_UINT32, .uint32Param = CM_AUTH_STORAGE_LEVEL_EL2 },
+            { .tag = CM_TAG_PARAM3_UINT32, .uint32Param = FILE_P12 },
+            { .tag = CM_TAG_PARAM4_UINT32, .uint32Param = DEFAULT_FORMAT },
         };
         struct CmParamSet *paramSet01 = NULL;
         int32_t ret = CmParamsToParamSet(params01, CM_ARRAY_SIZE(params01), &paramSet01);
@@ -135,6 +154,20 @@ namespace OHOS {
         uint32_t remainSize = static_cast<uint32_t>(size);
         uint32_t offset = 0;
         CertmanagerTest::MockHapToken mockHap;
+
+        /* the fuzzer drives the service stubs in-process, so bring up the same
+         * engine state (huks, cert dirs, rdb tables) the sa process starts with,
+         * otherwise the install path stops at the rdb layer before any key
+         * material gets parsed; run once per process since re-creating the rdb
+         * handles for every input slows the fuzzing loop down */
+        static bool engineInitialized = false;
+        if (!engineInitialized) {
+            if (CertManagerInitialize() != CM_SUCCESS) {
+                CmFree(tmpData);
+                return false;
+            }
+            engineInitialized = true;
+        }
 
         uint32_t store;
         if (!GetUintFromBuffer(tmpData, &remainSize, &offset, &store)) {
