@@ -147,4 +147,175 @@ static char g_ouOnlyCert[] =
     "imNN7sWq9M282HZS+PHsq7wMGryA0nqCwDk7H4+4PllRksc=\r\n"
     "-----END CERTIFICATE-----\r\n";
 
+/* subject: C=CN (no CN/OU/O), SAN: otherName(UPN UTF8String): upn@san-othername.openharmony.com */
+static char g_sanCertOtherName[] =
+    "-----BEGIN CERTIFICATE-----\r\n"
+    "MIIDKTCCAhGgAwIBAgIUDoi62uzZKDccrdPa10d9ZhhCxEEwDQYJKoZIhvcNAQEL\r\n"
+    "BQAwDTELMAkGA1UEBhMCQ04wHhcNMjYxMTMwMTI0MTA1WhcNNDYxMTI1MTI0MTA1\r\n"
+    "WjANMQswCQYDVQQGEwJDTjCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEB\r\n"
+    "AI/UCN46GpH9f4MFxnecXrHjIy1SO0V8BbeUGBso+8j+HFlhwH77RL0UxOZq6ZRN\r\n"
+    "OAx8myTzz5yXuyui4ezurS95ycAlR/uuvEtiIZUts4n4eoid+0FqXKQvKZx+yraY\r\n"
+    "HxM9zsbuBxwJn6N/NhAKJaDSYqaLK2j74LY7W5BJlsukmtZEtHK8hzfHGw0/sAeq\r\n"
+    "OiTsRQcSkgKA8y4tz5YLG1ig48+oOWV1L6DkF6/+ni8oEhLKyNa6FJgOvSxWzv8t\r\n"
+    "N85sShmPX6u2a1hQNItMlprOlUtvIYr15P2yGEhMuTtVNIw5mXifvI8CpZqC9mFH\r\n"
+    "vQm35koz4YCS1nI59KhG7TkCAwEAAaOBgDB+MA8GA1UdEwEB/wQFMAMBAf8wDgYD\r\n"
+    "VR0PAQH/BAQDAgEGMB0GA1UdDgQWBBTIWXsqXNi4L056FdBfn4kglyhltzA8BgNV\r\n"
+    "HREENTAzoDEGCisGAQQBgjcUAgOgIwwhdXBuQHNhbi1vdGhlcm5hbWUub3Blbmhh\r\n"
+    "cm1vbnkuY29tMA0GCSqGSIb3DQEBCwUAA4IBAQAGjz+gl7wa3YWoXNxtof8jdUUB\r\n"
+    "gcyWRNHJIfTODI4iVhHpP1PeoZDtJbrZOcYS11DwCOGM4F0C5KXVdjUZvPtQm9xN\r\n"
+    "D3R1p3UYvThrF0YO/2kG0txGX6KaA3ndDfxlvH+bOfKUY7/IBN4b/r4voKrSMmQr\r\n"
+    "CNfxq1k9UaHEg3pMIkuffGyF1tsAsgXTf7n1N87iN3ydfFkbG0N6dsYeWnrQzzAq\r\n"
+    "hrtFaLyK624mytYXCIa4uFHh9uNhPkXyzNl3bVVdeOE+JPCLk2oz8QqxvlZ8Mfd/\r\n"
+    "EOo5J85vsxaPY2jOeg7UQaUaZtoSiMYxamaz68E0fHNcb7AyzgKp7vWBC9ry\r\n"
+    "-----END CERTIFICATE-----\r\n";
+
+/* subject: C=CN (no CN/OU/O), SAN: dirName: CN=ca-san-dirname.openharmony.com,O=OpenHarmony Dir SAN,C=CN */
+static char g_sanCertDirName[] =
+    "-----BEGIN CERTIFICATE-----\r\n"
+    "MIIDTzCCAjegAwIBAgIUDv3++Nf0LRdQ15v4Sl/JRAIDzEAwDQYJKoZIhvcNAQEL\r\n"
+    "BQAwDTELMAkGA1UEBhMCQ04wHhcNMjYxMTMwMTI0MTA2WhcNNDYxMTI1MTI0MTA2\r\n"
+    "WjANMQswCQYDVQQGEwJDTjCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEB\r\n"
+    "ALLDLsM9qy2s6eNDKoq2VEjYFCGcysjMXF+uKh2jtLOonZ3LHPchxAsCy9YE0Xae\r\n"
+    "GySvVMM0jS90l68CYjXioMAUFyx26zsgtUXQMx4thyZkU3mrMexAOEKQ2kcc9e7n\r\n"
+    "oMOYk27cOi3DpQ1o9Ol7Rj3Sa6ljcqfG+nZDeN2UO7+xf26+3lCAiZ6GW0fS0SQ+\r\n"
+    "GUjwS//3TqU2ZxoHWqmxiL6CCJXrHD5YpywC7e3Q6Ea1I2cyfdUlxcYEvOyHGkNa\r\n"
+    "VGIK3UjCMPbqKcwY5Ccxy4Ec+T21u0BBet0ll2gquKgWT+I65iYc5ZJd3zkWOVLu\r\n"
+    "yKMqClUA+aYAQnMch5R+LIECAwEAAaOBpjCBozAPBgNVHRMBAf8EBTADAQH/MA4G\r\n"
+    "A1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUn1Fb3HoWto5/AsRia8RqCebCvv4wYQYD\r\n"
+    "VR0RBFowWKRWMFQxCzAJBgNVBAYTAkNOMRwwGgYDVQQKDBNPcGVuSGFybW9ueSBE\r\n"
+    "aXIgU0FOMScwJQYDVQQDDB5jYS1zYW4tZGlybmFtZS5vcGVuaGFybW9ueS5jb20w\r\n"
+    "DQYJKoZIhvcNAQELBQADggEBALGtLKIfx6U8G2UutlokB7LQbecjIoAtGBNAAjbV\r\n"
+    "yEBDIR2Y4V/HkG+HmxsipEVNnufVwnOjQyPCTrmzNc3ajtDGlZ93V67DsT+BMY54\r\n"
+    "bzChUSe4uCcUzqTWynQofpyT9iA8QDLwBrBgt8BB5RVOvww5q7Ek4u9hCpmaDVaR\r\n"
+    "cH8Xy05flPp1+0InRExnoTbpnzkIxpanZ1K9ockIpxVicFAvbwCL+1FOoIQMQsys\r\n"
+    "h0IbOePrUaNPvur/2/ae+SpRajHijGUxYY4JV6apLyAwU1ifX+EQBb1s1mkPhWtR\r\n"
+    "M/H34OvX5JiReqLXpT9+zV80A2GH76IU2CP4shwRn46mBQc=\r\n"
+    "-----END CERTIFICATE-----\r\n";
+
+/* subject: C=CN (no CN/OU/O), SAN: registeredID: 1.2.840.113549.1.1.11 */
+static char g_sanCertRid[] =
+    "-----BEGIN CERTIFICATE-----\r\n"
+    "MIIDADCCAeigAwIBAgIUKHFZ4jmFcR0YU/Fo5k/8a9pN0KwwDQYJKoZIhvcNAQEL\r\n"
+    "BQAwDTELMAkGA1UEBhMCQ04wHhcNMjYxMTMwMTI0MTA2WhcNNDYxMTI1MTI0MTA2\r\n"
+    "WjANMQswCQYDVQQGEwJDTjCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEB\r\n"
+    "AKre//sWVTghc8mju6/phKAGWzVkR4e5ZnGCATm8F5n4Njk3ZgJk9/+d3aOhUWMw\r\n"
+    "TBgWCFuIng5b+hzo0fFRU4jXMZFZM8VdtMiFc5vylPnIvkpk5keh8F3xrjT01HSl\r\n"
+    "pEk/9RZ+aadfjZ1AhKAG6QQtvNbRUahQVHr3sfdG6e5cHA0CS4/IpC6kXXMc2Eb5\r\n"
+    "7bEE8swbJ2UHYFq81oz34fXUCFAPc1hyZKgJGVnIQg6oVGA61KXccHC/SfjVuOpQ\r\n"
+    "ns8+Cyrvw4L7Sgd1JWcBmTqtNWLrKXIl6L3iaR+eOq4bEMd5a7ynjhtsy7A0cxtj\r\n"
+    "0tQ/JByTVoxP/vF5SnIvR1sCAwEAAaNYMFYwDwYDVR0TAQH/BAUwAwEB/zAOBgNV\r\n"
+    "HQ8BAf8EBAMCAQYwHQYDVR0OBBYEFH76SM39c7zT/67kVNTijQWOdr3DMBQGA1Ud\r\n"
+    "EQQNMAuICSqGSIb3DQEBCzANBgkqhkiG9w0BAQsFAAOCAQEAE5HqobysqjXcjhdh\r\n"
+    "6CNSn69zGbq3w9qH3YBAB59GUZT5XuhG+p+6hJBNZ2kpvqvcXVnro5FBE6/u8K2u\r\n"
+    "AmU4rdkqhb6S12kz4YGEd/36LD7POpYZpwF7IRc5ytRMIEVY8JwWF3UfYFEXdMiA\r\n"
+    "VDvrgB79L830En7sXgDqQAYbCIUEvk7eVu47miNJFJ6Ol+2sBvB875n6AFvkvMUL\r\n"
+    "FRd5NxsPvIoimNwiMw9OtCNfhwLRJbRuvJF0LRkL9y7kDfbGxCZjDCw1b6j625ir\r\n"
+    "Ob6YgaoEcmxe7COWqScAlYKelZSP81H5uzO60rCW06oCuf0ssMo+Ho0qNjna4Bt9\r\n"
+    "qYG1Wg==\r\n"
+    "-----END CERTIFICATE-----\r\n";
+
+/* subject: C=CN (no CN/OU/O), SAN: registeredID with a 165-char dotted text (longer than the alias buffer) */
+static char g_sanCertRidTooLong[] =
+    "-----BEGIN CERTIFICATE-----\r\n"
+    "MIIDRjCCAi6gAwIBAgIUFB29sF79F9zeCfGG7WiTuOVHrpwwDQYJKoZIhvcNAQEL\r\n"
+    "BQAwDTELMAkGA1UEBhMCQ04wHhcNMjYxMTMwMTI0NTE2WhcNNDYxMTI1MTI0NTE2\r\n"
+    "WjANMQswCQYDVQQGEwJDTjCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEB\r\n"
+    "ANE98sKZdQxQ6X+mSQ5GU1vKGKtSg9dMWWD0KD2HBpg9mkpqwUUwPDbTDLHUM/it\r\n"
+    "62he/Yp+Sp1hmjDNgoBk6Ar/LO7QDDKgldjpkID3MgkseXy8HoU+r6wHlQTznAbX\r\n"
+    "gqDWjgm25xPZoAqZ4Odh5bf+SPAhWBbzzjxe+1cRmFMQmnM+EiwJ+j7Wkk9xOK/R\r\n"
+    "Lgr86nKJwP/Fbso2I1CNNpFrR8fbhDgzmNpwTsffkVKjMmjxUye0dvhLdyfGBopr\r\n"
+    "IPgqapaI1qENhnPM1Tb+nZBtM4QhK83tO0wOoX88K4iuBsJl90SM59UTytbUa6GZ\r\n"
+    "ztMt3a0ZWdm7vRu978CccvMCAwEAAaOBnTCBmjAPBgNVHRMBAf8EBTADAQH/MA4G\r\n"
+    "A1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUVILawsLknu3XjrkFarcW3M+FIAQwWAYD\r\n"
+    "VR0RBFEwT4hNaYG54PTprIGv+4uq7+jlivHmghWBueD06ayBr/uLqu/o5Yrx5oIV\r\n"
+    "gbng9Omsga/7i6rv6OWK8eaCFYG54PTprIGv+4uq7+jlivHmghUwDQYJKoZIhvcN\r\n"
+    "AQELBQADggEBADp47YmI9yh//TarlSsuxyhflPosn+vTPqhWDw+CAusoKMXBeGYz\r\n"
+    "oAaHaXvCJNXcsB1J+8I0FOZTR1Wb5/d6Nu5ZkYooVzDImgu/ao15+n8152EHdoaL\r\n"
+    "w4cpIiXZxQeru0w6GzH9r3v8xc7RbVkfTh8dl+ZMxy9G3Rx421sVwfW2xQnXTYkK\r\n"
+    "xO6QrXGvIIJ6/7qp10KwJlAZAY03wM/bCq4cxNnJCICLwIXmmvuXQT+q6YJiTYj3\r\n"
+    "z8xUaEkNYI8cx07wjwu22k9w5/x37Fbc5h9sSMkSMlrmzGJEyZopvyJDqoFotZ6y\r\n"
+    "1TENHTKs/7Ks56gcvCIC2NvuHUFYVZHQE/A=\r\n"
+    "-----END CERTIFICATE-----\r\n";
+
+/* subject: C=CN (no CN/OU/O), SAN: ediPartyName partyName: edi-party@san-ediparty.openharmony.com */
+static char g_sanCertEdiParty[] =
+    "-----BEGIN CERTIFICATE-----\r\n"
+    "MIIC3TCCAcWgAwIBAgIBATANBgkqhkiG9w0BAQsFADANMQswCQYDVQQGEwJDTjAe\r\n"
+    "Fw0yNjExMzAxMjQwMzFaFw00NjExMjUxMjQwMzFaMA0xCzAJBgNVBAYTAkNOMIIB\r\n"
+    "IjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtr/5daPl+vzSQfIE2RBQT26Z\r\n"
+    "OXAS9itw1zfmDje9EmOLxGkn1REVDGthP1OuYF1aPg9cuucX1MB0IVfUDkE/t8dA\r\n"
+    "WJw738thMcQznbq8xOy5S9tljwaXzntKwUeyiU55xUTJ1IGiwf8J8JEUujewMZ2e\r\n"
+    "VtTw0K8ntkg+dK0/HgtdrSKdDJ9ojvngwOFPffjGssVh3lSyc06flnjXSUcHeKd9\r\n"
+    "FMeE9OE9KHhDrVZE7xMEYI77lBK/20PsiOYh9Mpmu6IRiQxm3QPQPsJySK/+hsXs\r\n"
+    "DfRE2eyrjRL8VDWNtj5qTntK9689UJy5LLNPgHHbqEB0T+YRN9u56/2DLvW1PwID\r\n"
+    "AQABo0gwRjBEBgNVHREEPTA7pTmgDQwLT3Blbkhhcm1vbnmhKAwmZWRpLXBhcnR5\r\n"
+    "QHNhbi1lZGlwYXJ0eS5vcGVuaGFybW9ueS5jb20wDQYJKoZIhvcNAQELBQADggEB\r\n"
+    "ALNZPE5kg6MvIEzQscAwtggIIWERDfazGe5GijTmWggC994QuzF8aEbKVF2vwKVF\r\n"
+    "dyHiwnNZZqZDFyAZYjIheHprBj+xNk/yI6l5dRh7aStgYIwV67GvaphF53ZHR//y\r\n"
+    "4cxS5gso+T3PZXbXMnko/MKrtHT64hnyqG5aBDlLA+23CVr7M4t3+yvRYVhftgPa\r\n"
+    "gNd6D2WYyiTqEqsh3CNwT9+PGula12VYttMO8bTPXOMGQo2DwfP5TrQqzomrgu0w\r\n"
+    "/In7AnZLqu5i+GuwqYhip9FHVfeIfWmBlN4DAYAYcRX9tHS5XUoEdgWiFufOP5Np\r\n"
+    "yTNMUzdHHN5K0NUGPtH+hIw=\r\n"
+    "-----END CERTIFICATE-----\r\n";
+
+/* subject: C=CN (no CN/OU/O), SAN: x400Address only (no printable name form) */
+static char g_sanCertX400Only[] =
+    "-----BEGIN CERTIFICATE-----\r\n"
+    "MIICpjCCAY6gAwIBAgIBATANBgkqhkiG9w0BAQsFADANMQswCQYDVQQGEwJDTjAe\r\n"
+    "Fw0yNjExMzAxMjQwMzJaFw00NjExMjUxMjQwMzJaMA0xCzAJBgNVBAYTAkNOMIIB\r\n"
+    "IjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAkeTwq5wJ5NFJI3Y6RL6wuwpv\r\n"
+    "L/tqRPUHFN30bZCclxVwSc/+XPKR3e/MRPuLggXK5F80AgmEd6KOWLlma4gTU0lq\r\n"
+    "Du/vWuB+rzLpyqCduaqBJog63eprtnsiC+T2Ni+S3Y6XQkLmGYWBsuXybJcknpbl\r\n"
+    "CGrJAiBjC0wmXbPbE6WZijbMfeRoW3lUry7bjsKqW8zE52l90JUi2NOJMhh3BWDG\r\n"
+    "LyaC7c1QNDl4+sWFKVuyx00Pc1NSghiYOHpMl4iDXV/JY2Ixp5snolHVDtRySV/G\r\n"
+    "MC67zjfqXSaOQhckKySxkKiHwSZxDMaoWY8dxJRc6su05BjgQ35uOJCnbe4VJwID\r\n"
+    "AQABoxEwDzANBgNVHREEBjAEowIwADANBgkqhkiG9w0BAQsFAAOCAQEAPGedVVEp\r\n"
+    "VoemfzKpqvFjXMjmKjWQyIRGs5PIPJPb+Ax7OjiSFFiPuvKCldYFUYx0WjKQ2M6s\r\n"
+    "ML3BJjNa8l17K6x3o2d4h6AN2n7F4qEbA1ASHb28LhQSJf+xU0XEhIHd84au1QO8\r\n"
+    "UtsId9ypf34i9FgrdedqeKwP0pHgQ53P6NjdlipoEl3+Tweag8uY185YmCG00lk1\r\n"
+    "pHm1ka+2dWKP9aLY6MyDJ2BwM2zJiqpqwSf2xI+rS8t+/xKI9qrf3lI/0X56MWPl\r\n"
+    "yLi7WW5s1/IbyMqOyJSZ33V/hNzFBSaZ2jDTz+elp3emRgw9r1wQ05KJjovC5y4p\r\n"
+    "D8xX7Ns9AeQcRA==\r\n"
+    "-----END CERTIFICATE-----\r\n";
+
+/* subject: C=CN (no CN/OU/O), SAN: x400Address then registeredID: 1.2.840.10045.4.3.2 */
+static char g_sanCertX400Rid[] =
+    "-----BEGIN CERTIFICATE-----\r\n"
+    "MIICsDCCAZigAwIBAgIBATANBgkqhkiG9w0BAQsFADANMQswCQYDVQQGEwJDTjAe\r\n"
+    "Fw0yNjExMzAxMjQwMzJaFw00NjExMjUxMjQwMzJaMA0xCzAJBgNVBAYTAkNOMIIB\r\n"
+    "IjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArsdJSZub760T6+Cb7UfmcIsG\r\n"
+    "bX2KZ0c0KO/SO2PFx8kvpb32e6A36FgPMn8r77cIAp39gir1hlndCjFjA3KQWDYw\r\n"
+    "vVeRQlhpvwuyNPLQD20Mds+H9ZbY82MvKHB+CBatAe8SnG40XMXLc6wtQb1XnnLe\r\n"
+    "kPTEpnikESLhPkmw/r6aFu5m9HCTepiUtZ0ULUOTm6b78/O432ergcGyi0SUGO2I\r\n"
+    "+Bl8vh+XykyOwXJB7+w9E/pF7WYydrX98x3FEkRS6RgZ992VFuDjnbW2wXucZuFe\r\n"
+    "ofiT8Pcdw80ALCWSUn+awupwu8f7TDV1rk+WgMtK+UOEo7F64w30kx8DxRWRZwID\r\n"
+    "AQABoxswGTAXBgNVHREEEDAOowIwAIgIKoZIzj0EAwIwDQYJKoZIhvcNAQELBQAD\r\n"
+    "ggEBAFTqFFS6LGC0SuSgMZNeDUYtIu6I9u5XbHtgG3di24ZTuTuXGfB51b0smLvp\r\n"
+    "kkWqS54pExh66EJN8TY4HvXv1bZWQcfgl83EbTSjlLPd7sfR8zQr5Yp265Q6A9JO\r\n"
+    "2iKlH7l0Tq4/oONUMIfVfjKLjJMBnUt4c5R1uMC+L6qEkPgEd90pKvAm8PBwQT1h\r\n"
+    "Hn2TOYFQFOBZCbsQ8ZrsiirACRauBuZIY8TknDuIuaxgrXhkTEE9bz7p08Z9LvZX\r\n"
+    "vLdSS+zfq3mUhCvY6gALtuleTGNFszv9fRLr5q6s7f0RbY5iOejwB6p1Bvl6Zncr\r\n"
+    "E7l95kveeFClQmJ1PPYsgJO5xnc=\r\n"
+    "-----END CERTIFICATE-----\r\n";
+
+/* subject: C=CN (no CN/OU/O), SAN: otherName(non-string value) then DNS: ca.san-nonstring.openharmony.com */
+static char g_sanCertOtherSeqDns[] =
+    "-----BEGIN CERTIFICATE-----\r\n"
+    "MIIC0TCCAbmgAwIBAgIBATANBgkqhkiG9w0BAQsFADANMQswCQYDVQQGEwJDTjAe\r\n"
+    "Fw0yNjExMzAxMjQwMzJaFw00NjExMjUxMjQwMzJaMA0xCzAJBgNVBAYTAkNOMIIB\r\n"
+    "IjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0/TtntFP6PMqyq0dR57y/AjL\r\n"
+    "/y7g5pEqo3FzSuLCQOl5/Y7C7805kvURvWbqOQNIxWBevd49OaMBmN7Sm9tH9I90\r\n"
+    "e/G3MDB5KUP1DN6x3efXyDQLvP2D7+btB3y4TbOjJTeL/m7Y6zKnEwJSjElxwdf9\r\n"
+    "5cjkKbj6lIMG4Nc81oQOh2FQ9EP2MiZrjxYuXg5YM9KIz8QAI/+C7s7YvviDiLBK\r\n"
+    "z0n7rKPcBYsAmF/xi8ib6Z1TjyFiOnxyHh7frPWdik/aN+3RrL7mPGLLWis0oBU3\r\n"
+    "s00ZjvAKdt41umW/sVMjlIQyC2K0qdVOodQDnDYi4ZMUTwO4x4nL34jdgGHwQQID\r\n"
+    "AQABozwwOjA4BgNVHREEMTAvoAsGAyoDBKAEMAIFAIIgY2Euc2FuLW5vbnN0cmlu\r\n"
+    "Zy5vcGVuaGFybW9ueS5jb20wDQYJKoZIhvcNAQELBQADggEBAMaRpGASn0Q70OAG\r\n"
+    "3ok4egbCfu3De1gGSlurc/RLp7W1iAuHZAZzsiV7gZJ74G2QRx1vGK5NFRblHkCG\r\n"
+    "1N2YrMx1MQmSpTO4odtzxwL99Ftv/Lu9EOS9xqWC2/ZiJU50abAljXXTwA7gkv+V\r\n"
+    "O0OsLsw3+WRoyLxPnwbbQJCKAh3irajz7hWS1hD4zpNctN+1XSGflhN/7tQZn5GI\r\n"
+    "sEnVeiMHX2D+hZN/vq3pPi+wSjxYEdHFHIdueQlpQlz4E7vg/PQp0qKteZI/tcab\r\n"
+    "iYMt2TDxunkX1JSBuhbEnQ7GUyHMZ2ORNZMWbGc00h1cb+4zOCzZC6goWAoMARON\r\n"
+    "FIinZVY=\r\n"
+    "-----END CERTIFICATE-----\r\n";
 #endif /* CM_CERT_DATA_SAN_H */

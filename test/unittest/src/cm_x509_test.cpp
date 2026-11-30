@@ -886,6 +886,54 @@ HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanIp, TestSize.Level0)
     TestUserCertAlias(g_sanCertIp, "192.168.10.1");
 }
 
+/* CN/OU/O all empty, SAN otherName (UPN) entry -> alias is the otherName value */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanOtherName, TestSize.Level0)
+{
+    TestUserCertAlias(g_sanCertOtherName, "upn@san-othername.openharmony.com");
+}
+
+/* CN/OU/O all empty, SAN directoryName entry -> alias is the RFC 2253 form of the DN */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanDirName, TestSize.Level0)
+{
+    TestUserCertAlias(g_sanCertDirName, "CN=ca-san-dirname.openharmony.com,O=OpenHarmony Dir SAN,C=CN");
+}
+
+/* CN/OU/O all empty, SAN registeredID entry -> alias is the dotted OID */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanRid, TestSize.Level0)
+{
+    TestUserCertAlias(g_sanCertRid, "1.2.840.113549.1.1.11");
+}
+
+/* CN/OU/O all empty, SAN ediPartyName entry -> alias is the party name */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanEdiParty, TestSize.Level0)
+{
+    TestUserCertAlias(g_sanCertEdiParty, "edi-party@san-ediparty.openharmony.com");
+}
+
+/* CN/OU/O all empty, SAN x400Address only -> no printable entry, fixed "[no name]" */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanX400, TestSize.Level0)
+{
+    TestUserCertAlias(g_sanCertX400Only, CM_ALIAS_NAME_NULL);
+}
+
+/* CN/OU/O all empty, SAN x400Address then registeredID -> x400 skipped, RID used */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanX400Rid, TestSize.Level0)
+{
+    TestUserCertAlias(g_sanCertX400Rid, "1.2.840.10045.4.3.2");
+}
+
+/* CN/OU/O all empty, SAN otherName with a non-string value then DNS -> DNS used */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanOtherNameNonString, TestSize.Level0)
+{
+    TestUserCertAlias(g_sanCertOtherSeqDns, "ca.san-nonstring.openharmony.com");
+}
+
+/* CN/OU/O all empty, SAN registeredID longer than the alias buffer -> entry skipped */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanRidTooLong, TestSize.Level0)
+{
+    TestUserCertAlias(g_sanCertRidTooLong, CM_ALIAS_NAME_NULL);
+}
+
 /* CN/OU/O all empty, no SAN -> alias is the fixed "[no name]" */
 HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasNoName, TestSize.Level0)
 {

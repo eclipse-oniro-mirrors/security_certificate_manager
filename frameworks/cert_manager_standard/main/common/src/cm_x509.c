@@ -20,6 +20,7 @@
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/objects.h>
 #include <openssl/pem.h>
 #include <openssl/pkcs7.h>
 #include <openssl/x509v3.h>
@@ -418,8 +419,123 @@ static int32_t CopyGeneralNameIp(const ASN1_OCTET_STRING *ipAddr, char *outBuf, 
 }
 
 /*
+ * Copy one SAN otherName entry: use the value directly when it carries an
+ * ASN.1 string type (e.g. the Microsoft UPN); other value kinds have no
+ * printable name form and are rejected.
+ */
+static int32_t CopyGeneralNameOtherName(const OTHERNAME *otherName, char *outBuf, uint32_t outBufMaxSize)
+{
+    if (otherName == NULL || otherName->value == NULL) {
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+    switch (otherName->value->type) {
+        case V_ASN1_UTF8STRING:
+        case V_ASN1_NUMERICSTRING:
+        case V_ASN1_PRINTABLESTRING:
+        case V_ASN1_T61STRING:
+        case V_ASN1_IA5STRING:
+        case V_ASN1_VISIBLESTRING:
+        case V_ASN1_BMPSTRING:
+        case V_ASN1_UNIVERSALSTRING:
+            return CopyGeneralNameString(otherName->value->value.asn1_string, outBuf, outBufMaxSize);
+        default:
+            return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+}
+
+/* Copy one SAN directoryName entry in RFC 2253 text form, return its length. */
+static int32_t CopyGeneralNameDirName(const X509_NAME *dirName, char *outBuf, uint32_t outBufMaxSize)
+{
+    if (dirName == NULL) {
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+    int32_t ret = CMR_ERROR_INVALID_CERT_FORMAT;
+    BIO *bio = BIO_new(BIO_s_mem());
+    if (bio != NULL) {
+        char *data = NULL;
+        int32_t length = 0;
+        if (X509_NAME_print_ex(bio, dirName, 0, XN_FLAG_RFC2253) > 0) {
+            length = (int32_t)BIO_get_mem_data(bio, &data);
+        }
+        if (length > 0 && data != NULL) {
+            if ((uint32_t)length >= outBufMaxSize) {
+                ret = CMR_ERROR_BUFFER_TOO_SMALL;
+            } else if (strncpy_s(outBuf, outBufMaxSize, data, length) != EOK) {
+                ret = CMR_ERROR_MEM_OPERATION_COPY;
+            } else {
+                ret = length;
+            }
+        }
+        BIO_free(bio);
+    }
+    return ret;
+}
+
+/* Copy one SAN ediPartyName entry: the party name is the printable name. */
+static int32_t CopyGeneralNameEdiPartyName(const EDIPARTYNAME *ediPartyName,
+    char *outBuf, uint32_t outBufMaxSize)
+{
+    if (ediPartyName == NULL || ediPartyName->partyName == NULL) {
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+    return CopyGeneralNameString(ediPartyName->partyName, outBuf, outBufMaxSize);
+}
+
+/* Copy one SAN registeredID entry as dotted OID text, return its length. */
+static int32_t CopyGeneralNameRid(const ASN1_OBJECT *registeredID, char *outBuf, uint32_t outBufMaxSize)
+{
+    if (registeredID == NULL) {
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+    /* with a NULL buffer OBJ_obj2txt still returns the full length the text needs */
+    int32_t length = OBJ_obj2txt(NULL, 0, registeredID, 1);
+    if (length <= 0 || (uint32_t)length >= outBufMaxSize) {
+        return CMR_ERROR_BUFFER_TOO_SMALL;
+    }
+    if (OBJ_obj2txt(outBuf, (int)outBufMaxSize, registeredID, 1) != length) {
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+    return length;
+}
+
+/*
+ * Render one subjectAltName entry into text form and return its length.
+ * All nine GeneralName types are covered: otherName (string values, e.g.
+ * the UPN), rfc822Name, dNSName, uniformResourceIdentifier, iPAddress,
+ * directoryName (RFC 2253 form), ediPartyName (party name) and registeredID
+ * (dotted OID); an x400Address keeps the raw ORAddress DER, which has no
+ * printable name form, so such entries are rejected.
+ */
+static int32_t CopyGeneralNameText(const GENERAL_NAME *genName, char *outBuf, uint32_t outBufMaxSize)
+{
+    switch (genName->type) {
+        case GEN_OTHERNAME:
+            return CopyGeneralNameOtherName(genName->d.otherName, outBuf, outBufMaxSize);
+        case GEN_DNS:
+            return CopyGeneralNameString(genName->d.dNSName, outBuf, outBufMaxSize);
+        case GEN_EMAIL:
+            return CopyGeneralNameString(genName->d.rfc822Name, outBuf, outBufMaxSize);
+        case GEN_X400:
+            /* the ORAddress has no printable name form */
+            return CMR_ERROR_INVALID_CERT_FORMAT;
+        case GEN_DIRNAME:
+            return CopyGeneralNameDirName(genName->d.directoryName, outBuf, outBufMaxSize);
+        case GEN_EDIPARTY:
+            return CopyGeneralNameEdiPartyName(genName->d.ediPartyName, outBuf, outBufMaxSize);
+        case GEN_URI:
+            return CopyGeneralNameString(genName->d.uniformResourceIdentifier, outBuf, outBufMaxSize);
+        case GEN_IPADD:
+            return CopyGeneralNameIp(genName->d.iPAddress, outBuf, outBufMaxSize);
+        case GEN_RID:
+            return CopyGeneralNameRid(genName->d.registeredID, outBuf, outBufMaxSize);
+        default:
+            return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+}
+
+/*
  * Fill displayName with the first subjectAltName entry that converts to a
- * printable name (DNS, email, URI or IP address) and fits into the buffer.
+ * printable name and fits into the buffer.
  * Return CM_SUCCESS when an entry is used, CMR_ERROR_NOT_EXIST otherwise.
  */
 static int32_t GetX509SanName(const X509 *x509cert, struct CmBlob *displayName)
@@ -436,23 +552,7 @@ static int32_t GetX509SanName(const X509 *x509cert, struct CmBlob *displayName)
         if (genName == NULL) {
             continue;
         }
-        int32_t sanLen = 0;
-        switch (genName->type) {
-            case GEN_DNS:
-                sanLen = CopyGeneralNameString(genName->d.dNSName, sanBuf, sizeof(sanBuf));
-                break;
-            case GEN_EMAIL:
-                sanLen = CopyGeneralNameString(genName->d.rfc822Name, sanBuf, sizeof(sanBuf));
-                break;
-            case GEN_URI:
-                sanLen = CopyGeneralNameString(genName->d.uniformResourceIdentifier, sanBuf, sizeof(sanBuf));
-                break;
-            case GEN_IPADD:
-                sanLen = CopyGeneralNameIp(genName->d.iPAddress, sanBuf, sizeof(sanBuf));
-                break;
-            default:
-                continue;
-        }
+        int32_t sanLen = CopyGeneralNameText(genName, sanBuf, sizeof(sanBuf));
         if (sanLen <= 0 || (uint32_t)sanLen >= displayName->size) {
             continue; /* entry unusable or too long, try the next one */
         }
