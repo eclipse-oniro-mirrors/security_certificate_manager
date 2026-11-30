@@ -21,6 +21,7 @@ ohos_unittest("cm_sdk_test") {
   sources = [
     "unittest/src/cm_abort_test.cpp",
     "unittest/src/cm_app_cert_test.cpp",
+    "unittest/src/cm_engine_app_cert_rsa_test.cpp",
     "unittest/src/cm_finish_test.cpp",
     "unittest/src/cm_get_auth_list_test.cpp",
     "unittest/src/cm_get_certinfo_test.cpp",
@@ -63,6 +64,7 @@ ohos_unittest("cm_sdk_test") {
     "${cert_manager_root_dir}/interfaces/innerkits/cert_manager_standard/main:cert_manager_sdk",
     "${cert_manager_root_dir}/interfaces/kits/c:ohcert_manager",
     "${cert_manager_root_dir}/services/cert_manager_standard/cert_manager_engine/main/core:cert_manager_engine_core_standard",
+    "${cert_manager_root_dir}/services/cert_manager_standard/cert_manager_engine/main/rdb:libcert_manager_rdb_static",
   ]
 
   if (os_level == "standard") {
