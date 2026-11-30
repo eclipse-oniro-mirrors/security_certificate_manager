@@ -136,6 +136,11 @@ class CmEngineAppCertRsaTest : public testing::Test {
 public:
     static void SetUpTestCase(void)
     {
+        /* record the runner's own token so the shared mock restores it after
+         * each hap token round trip; without it the permission checks in the
+         * direct engine install path read a stale token and fail with
+         * CMR_ERROR_PERMISSION_DENIED */
+        CmTestCommon::SetTestEnvironment(GetSelfTokenID());
         if (CmIsDirExist(CERT_DIR) != CMR_OK) {
             (void)CmMakeDir(CERT_DIR);
         }
@@ -153,6 +158,7 @@ public:
 
     static void TearDownTestCase(void)
     {
+        CmTestCommon::ResetTestEnvironment();
         /* engine-direct suites open the property rdb as this process uid; remove
          * the residue or the on-demand SA fails to open its database on first start */
         CmTestCommon::CleanupRdbResidue();
