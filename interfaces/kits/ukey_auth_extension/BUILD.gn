@@ -15,7 +15,6 @@ import("//build/config/components/ets_frontend/ets2abc_config.gni")
 import("//build/ohos.gni")
 
 cert_manager_root_dir = "//base/security/certificate_manager"
-ability_runtime_ets_path = "//foundation/ability/ability_runtime/frameworks/ets/ets"
 
 config("ukey_auth_extension_public_config") {
   include_dirs = [ "include" ]
@@ -141,18 +140,6 @@ generate_static_abc("ability_runtime_ukey_auth_extension_ability_abc") {
   files = [
     "ets/@ohos.security.UkeyAuthExtensionAbility.ats",
     "ets/@ohos.security.UkeyAuthExtensionContext.ats",
-  ]
-
-  paths_keys = [
-    "ability.abilityResult",
-    "application.ExtensionContext",
-    "utils.AbilityUtils",
-  ]
-
-  paths_values = [
-    "${ability_runtime_ets_path}/ability/abilityResult.ets",
-    "${ability_runtime_ets_path}/application/ExtensionContext.ets",
-    "${ability_runtime_ets_path}/utils/AbilityUtils.ets",
   ]
 
   is_boot_abc = "True"

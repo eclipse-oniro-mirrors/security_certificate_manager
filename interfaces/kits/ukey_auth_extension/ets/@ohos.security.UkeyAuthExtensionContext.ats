@@ -13,12 +13,26 @@
  * limitations under the License.
  */
 
-import { AbilityResult } from 'ability.abilityResult';
-import { AsyncCallback } from '@ohos.base';
-import { BusinessError } from '@ohos.base';
-import AsyncCallbackWrapper from 'utils.AbilityUtils';
-import ExtensionContext from 'application.ExtensionContext';
+import { BusinessError, AsyncCallback } from '@ohos.base';
+import common from '@ohos.app.ability.common';
 import Want from '@ohos.app.ability.Want';
+
+type ExtensionContext = common.ExtensionContext;
+type AbilityResult = common.AbilityResult;
+
+// Local definition to avoid a source-level dependency on ability_runtime in static abc builds
+// (mirrors AsyncCallbackWrapper in ability_runtime frameworks/ets/ets/utils/AbilityUtils.ets).
+export class AsyncCallbackWrapper<T, E = void> {
+  private myFun_: AsyncCallback<T, E> = (err: BusinessError<E> | null, data: T | undefined) => {}
+
+  constructor(myFun: AsyncCallback<T, E>) {
+    this.myFun_ = myFun;
+  }
+
+  invoke(err: BusinessError<E> | null, data: T | undefined): void {
+    this.myFun_(err, data);
+  }
+}
 
 class Cleaner {
   static callback(cleaner: Cleaner): void {
