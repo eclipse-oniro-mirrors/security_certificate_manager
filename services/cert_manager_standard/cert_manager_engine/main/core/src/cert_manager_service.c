@@ -1110,7 +1110,7 @@ static int32_t UpdateUserCert(const struct UpdateUserCertProperty *updateProp,
 }
 
 static int32_t CmInstallUserCertUnlocked(const struct CmContext *context, const struct CmBlob *userCert,
-    const struct CmBlob *certAlias, const uint32_t status, struct CmBlob *certUri)
+    const struct CmBlob *certAlias, struct CmBlob *certUri)
 {
     int32_t ret = CM_SUCCESS;
     uint8_t pathBuf[CERT_MAX_PATH_LEN] = { 0 };
@@ -1122,7 +1122,6 @@ static int32_t CmInstallUserCertUnlocked(const struct CmContext *context, const 
     uint8_t displayBuf[MAX_LEN_CERT_ALIAS] = { 0 };
     struct CmBlob displayName = { sizeof(displayBuf), displayBuf };
     struct CertName certName = { &displayName, &objectName, &subjectName };
-    (void)status;
 
     ret = GetUserCertNameAndPath(context, userCert, certAlias, &certName, &pathBlob);
     if (ret != CM_SUCCESS) {
@@ -1164,7 +1163,7 @@ int32_t CmInstallUserCert(const struct CmContext *context, const struct CmBlob *
     /* The duplicate check and the write below must be one atomic step per
      * caller: hold the install lock across the whole transaction. */
     CmAcquireUserCertStoreLock();
-    ret = CmInstallUserCertUnlocked(context, userCert, certAlias, status, certUri);
+    ret = CmInstallUserCertUnlocked(context, userCert, certAlias, certUri);
     CmReleaseUserCertStoreLock();
     return ret;
 }
@@ -1197,7 +1196,7 @@ static int32_t CmInitMultiCertStack(const struct CmBlob *userCert, const struct 
  * per-cert body itself runs unlocked by design (see
  * CmInstallUserCertUnlocked). */
 static int32_t CmInstallCertStackUnlocked(const struct CmContext *context, STACK_OF(X509) *certStack,
-    int32_t uriListSize, const struct CmBlob *certAlias, const uint32_t status, uint8_t *outData)
+    int32_t uriListSize, const struct CmBlob *certAlias, uint8_t *outData)
 {
     // set uriListSize
     *((uint32_t *)outData) = (uint32_t)uriListSize;
@@ -1215,7 +1214,7 @@ static int32_t CmInstallCertStackUnlocked(const struct CmContext *context, STACK
 
         // install an user cert
         struct CmBlob outUri = { MAX_LEN_URI, outData };
-        ret = CmInstallUserCertUnlocked(context, &certPemData, certAlias, status, &outUri);
+        ret = CmInstallUserCertUnlocked(context, &certPemData, certAlias, &outUri);
         if (ret != CM_SUCCESS) {
             CM_FREE_BLOB(certPemData);
             CM_LOG_E("CmInstallUserCert failed, ret = %d", ret);
@@ -1256,8 +1255,7 @@ int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmB
         return ret;
     }
 
-    ret = CmInstallCertStackUnlocked(context, certStack, uriListSize, certAlias, status,
-        certUri->data);
+    ret = CmInstallCertStackUnlocked(context, certStack, uriListSize, certAlias, certUri->data);
     sk_X509_pop_free(certStack, X509_free);
     CmReleaseUserCertStoreLock();
     return ret;
