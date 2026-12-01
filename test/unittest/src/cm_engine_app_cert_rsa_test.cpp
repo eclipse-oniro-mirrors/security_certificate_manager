@@ -136,6 +136,11 @@ class CmEngineAppCertRsaTest : public testing::Test {
 public:
     static void SetUpTestCase(void)
     {
+        /* record the runner's own token so the shared mock restores it after
+         * each hap token round trip; without it the permission checks in the
+         * direct engine install path read a stale token and fail with
+         * CMR_ERROR_PERMISSION_DENIED */
+        CmTestCommon::SetTestEnvironment(GetSelfTokenID());
         if (CmIsDirExist(CERT_DIR) != CMR_OK) {
             (void)CmMakeDir(CERT_DIR);
         }
@@ -153,6 +158,7 @@ public:
 
     static void TearDownTestCase(void)
     {
+        CmTestCommon::ResetTestEnvironment();
         RemoveRsaDirTree(GetRsaUidDir());
         /* the user dir was created by this process uid as well; a root-owned
          * {store}/{userId} blocks the on-demand SA (uid cert_manager_server)
