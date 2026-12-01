@@ -523,8 +523,8 @@ HWTEST_F(CmX509Test, GetX509FingerprintBufferExactlyRight, TestSize.Level0)
     ASSERT_GT(len, 0);
     /* Provide a buffer of exactly the right size (length == len, not len+1) -> should fail */
     char smallBuf[64] = {0};
-    if ((uint32_t)len < sizeof(smallBuf)) {
-        int32_t ret = GetX509Fingerprint(cert, smallBuf, (uint32_t)len);
+    if (static_cast<uint32_t>(len) < sizeof(smallBuf)) {
+        int32_t ret = GetX509Fingerprint(cert, smallBuf, static_cast<uint32_t>(len));
         EXPECT_EQ(ret, CMR_ERROR_BUFFER_TOO_SMALL);
     }
     FreeCertContext(cert);
@@ -1028,8 +1028,8 @@ HWTEST_F(CmX509Test, CmGetCertPubKeyHashHexFormat, TestSize.Level0)
     ASSERT_EQ(CmGetCertPubKeyHashHex(&certData, hash, sizeof(hash)), CM_SUCCESS);
     EXPECT_EQ(strlen(hash), 64u);
     for (uint32_t i = 0; i < strlen(hash); ++i) {
-        EXPECT_TRUE((hash[i] >= '0' && hash[i] <= '9') || (hash[i] >= 'A' && hash[i] <= 'F'))
-            << "hash[" << i << "] = " << hash[i];
+        EXPECT_TRUE((hash[i] >= '0' && hash[i] <= '9') || (hash[i] >= 'A' && hash[i] <= 'F')) <<
+            "hash[" << i << "] = " << hash[i];
     }
 }
 

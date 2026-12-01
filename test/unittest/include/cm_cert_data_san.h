@@ -41,23 +41,23 @@ static char g_sanCertDns[] =
 /* subject: C=CN (no CN/OU/O), SAN: email:admin@san-email.openharmony.com */
 static char g_sanCertEmail[] =
     "-----BEGIN CERTIFICATE-----\r\n"
-    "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\r\n"
+    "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\r\n"
-    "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\r\n"
+    "AKpQc7Z6kYLKg6aqoKqKeXWKNwQ40yFd6Za5Ym/HF7eyuHVkBkaGoxiBHu5jJkqK\r\n"
+    "ZdkK5yhFOCB+7sjNIuKcoy+naoJKLlCjLSLSSszd58WV7vELqQlIF64doZsZe1RS\r\n"
+    "NI6aG0uPAHyuM1Q2yFJ2Zm8L7gHaULQZwOHkzylbsQUBKB2UzIJBAmk292fW2bMY\r\n"
+    "qSljOzZlAQUysnThrnLFeeJ9qparI7hfgyLmuG0ZW8tGOpwxQXwzzHqFYr70kPBT\r\n"
+    "oZgcOXnGgeTYI1qWHMR+w3tTJL3Nk0azZiMtub2hCJo8pubLuHEK9SdDI0ikOCpU\r\n"
+    "wgNbBu7Va4GzUcUG7VoxxzsCAwEAAaN/MH0wDwYDVR0TAQH/BAUwAwEB/zAdBgNV\r\n"
+    "HQ4EFgQUetp3QPxOB5mP4Z8eLm/Ir3A32qUwHwYDVR0jBBgwFoAUetp3QPxOB5mP\r\n"
+    "4Z8eLm/Ir3A32qUwKgYDVR0RBCMwIYEfYWRtaW5Ac2FuLWVtYWlsLm9wZW5oYXJt\r\n"
+    "b255LmNvbTANBgkqhkiG9w0BAQsFAAOCAQEAJZ+XykD4hMcKbStFnroqKPXZx9/5\r\n"
+    "iMKBqZus03cSHGhyrI63UCqJ11ywfP1+BXyyzDveZymHf3kaAeUKu0fF3PK/sGZ6\r\n"
+    "JoEncrQZRcdf/X7HwpH0Ta1+V1W+XLiT8zlAkUzf+BSCDXRtF5EVF1M+sBTqTDeY\r\n"
+    "nRmE3PMroN/7pDHH3LcAWj+ZVoH/wn8cvUX9hFQuDALQuIC3MVgFu3JBAXMT/u4R\r\n"
+    "1xyTZXlXa0eDvDZ8sQ2f40EZW0u13vEZct7OAsiTjdsNWgR1FpxTT4NdvACFkk25\r\n"
+    "i9RPU7X9Q2Ne/lQOIMTvopaFuecz8Kw2xP5ySIaYqNPEPbYCOy+EYr1rZA==\r\n"
     "-----END CERTIFICATE-----\r\n";
 
 /* subject: C=CN (no CN/OU/O), SAN: URI:https://ca.san-uri.openharmony.com */
@@ -192,7 +192,7 @@ static char g_sanCertDirName[] =
     "M/H34OvX5JiReqLXpT9+zV80A2GH76IU2CP4shwRn46mBQc=\r\n"
     "-----END CERTIFICATE-----\r\n";
 
-/* subject: C=CN (no CN/OU/O), SAN: registeredID: 1.2.840.113549.1.1.11 */
+/* subject: C=CN (no CN/OU/O), SAN: registeredID (sha256WithRSAEncryption OID) */
 static char g_sanCertRid[] =
     "-----BEGIN CERTIFICATE-----\r\n"
     "MIIDADCCAeigAwIBAgIUKHFZ4jmFcR0YU/Fo5k/8a9pN0KwwDQYJKoZIhvcNAQEL\r\n"
@@ -278,7 +278,7 @@ static char g_sanCertX400Only[] =
     "D8xX7Ns9AeQcRA==\r\n"
     "-----END CERTIFICATE-----\r\n";
 
-/* subject: C=CN (no CN/OU/O), SAN: x400Address then registeredID: 1.2.840.10045.4.3.2 */
+/* subject: C=CN (no CN/OU/O), SAN: x400Address then registeredID (ecdsa-with-SHA256 OID) */
 static char g_sanCertX400Rid[] =
     "-----BEGIN CERTIFICATE-----\r\n"
     "MIICsDCCAZigAwIBAgIBATANBgkqhkiG9w0BAQsFADANMQswCQYDVQQGEwJDTjAe\r\n"
