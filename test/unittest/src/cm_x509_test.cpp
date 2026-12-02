@@ -27,6 +27,7 @@
 #include "cm_cert_data_p7b.h"
 #include "cm_cert_data_chain_key.h"
 #include "cm_cert_data_san.h"
+#include "cm_cert_data_san_boundary.h"
 
 using namespace testing::ext;
 
@@ -1251,7 +1252,8 @@ HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanIpMasked, TestSize.Level0)
 HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanDirNameEmpty, TestSize.Level0)
 {
     const std::string expect = CM_ALIAS_NAME_NULL;
-    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertDirNameEmpty), strlen(g_sanCertDirNameEmpty));
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertDirNameEmpty),
+        strlen(g_sanCertDirNameEmpty));
     ASSERT_NE(cert, nullptr);
     uint8_t aliasBuf[] = ""; /* empty alias: derive from the certificate */
     struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
@@ -1271,7 +1273,8 @@ HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanDirNameEmpty, TestSize.Lev
 HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanDirNameTooLong, TestSize.Level0)
 {
     const std::string expect = "usable.san-dirnamelong.openharmony.com";
-    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertDirNameTooLong), strlen(g_sanCertDirNameTooLong));
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertDirNameTooLong),
+        strlen(g_sanCertDirNameTooLong));
     ASSERT_NE(cert, nullptr);
     uint8_t aliasBuf[] = ""; /* empty alias: derive from the certificate */
     struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
@@ -1311,7 +1314,8 @@ HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanRidHuge, TestSize.Level0)
 HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanOtherNameNumeric, TestSize.Level0)
 {
     const std::string expect = "123456789";
-    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertOtherNumeric), strlen(g_sanCertOtherNumeric));
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertOtherNumeric),
+        strlen(g_sanCertOtherNumeric));
     ASSERT_NE(cert, nullptr);
     uint8_t aliasBuf[] = ""; /* empty alias: derive from the certificate */
     struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
@@ -1331,7 +1335,8 @@ HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanOtherNameNumeric, TestSize
 HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanOtherNamePrintable, TestSize.Level0)
 {
     const std::string expect = "printable@other.openharmony.com";
-    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertOtherPrintable), strlen(g_sanCertOtherPrintable));
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertOtherPrintable),
+        strlen(g_sanCertOtherPrintable));
     ASSERT_NE(cert, nullptr);
     uint8_t aliasBuf[] = ""; /* empty alias: derive from the certificate */
     struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
@@ -1351,7 +1356,8 @@ HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanOtherNamePrintable, TestSi
 HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanOtherNameTeletex, TestSize.Level0)
 {
     const std::string expect = "teletex@other.openharmony.com";
-    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertOtherTeletex), strlen(g_sanCertOtherTeletex));
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertOtherTeletex),
+        strlen(g_sanCertOtherTeletex));
     ASSERT_NE(cert, nullptr);
     uint8_t aliasBuf[] = ""; /* empty alias: derive from the certificate */
     struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
@@ -1391,7 +1397,8 @@ HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanOtherNameIa5, TestSize.Lev
 HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanOtherNameVisible, TestSize.Level0)
 {
     const std::string expect = "visible@other.openharmony.com";
-    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertOtherVisible), strlen(g_sanCertOtherVisible));
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertOtherVisible),
+        strlen(g_sanCertOtherVisible));
     ASSERT_NE(cert, nullptr);
     uint8_t aliasBuf[] = ""; /* empty alias: derive from the certificate */
     struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
@@ -1431,7 +1438,8 @@ HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanOtherNameBmp, TestSize.Lev
 HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanOtherNameUniversal, TestSize.Level0)
 {
     const std::string expect = "universal@other.openharmony.com";
-    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertOtherUniversal), strlen(g_sanCertOtherUniversal));
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertOtherUniversal),
+        strlen(g_sanCertOtherUniversal));
     ASSERT_NE(cert, nullptr);
     uint8_t aliasBuf[] = ""; /* empty alias: derive from the certificate */
     struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
