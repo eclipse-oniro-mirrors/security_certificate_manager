@@ -383,16 +383,13 @@ static int32_t CopyGeneralNameString(const ASN1_STRING *asnStr, char *outBuf, ui
 {
     char *data = NULL;
     int32_t length = ASN1_STRING_to_UTF8((unsigned char **)&data, (ASN1_STRING *)asnStr);
-    if (length < 0 || data == NULL) {
+    if (length < 0) { /* malformed string data, e.g. an invalid BMPString */
         return CMR_ERROR_INVALID_CERT_FORMAT;
     }
-    if ((uint32_t)length >= outBufMaxSize) {
+    /* strncpy_s fails exactly when the text does not fit into outBuf */
+    if (strncpy_s(outBuf, outBufMaxSize, data, (size_t)length) != EOK) {
         OPENSSL_free(data);
         return CMR_ERROR_BUFFER_TOO_SMALL;
-    }
-    if (strncpy_s(outBuf, outBufMaxSize, data, length) != EOK) {
-        OPENSSL_free(data);
-        return CMR_ERROR_MEM_OPERATION_COPY;
     }
     OPENSSL_free(data);
     return length;
@@ -402,9 +399,6 @@ static int32_t CopyGeneralNameString(const ASN1_STRING *asnStr, char *outBuf, ui
 static int32_t CopyGeneralNameIp(const ASN1_OCTET_STRING *ipAddr, char *outBuf, uint32_t outBufMaxSize)
 {
     int family = 0;
-    if (ipAddr == NULL) {
-        return CMR_ERROR_INVALID_CERT_FORMAT;
-    }
     if (ipAddr->length == 4) { /* 4: IPv4 bytes */
         family = AF_INET;
     } else if (ipAddr->length == 16) { /* 16: IPv6 bytes */
@@ -412,9 +406,9 @@ static int32_t CopyGeneralNameIp(const ASN1_OCTET_STRING *ipAddr, char *outBuf, 
     } else {
         return CMR_ERROR_INVALID_CERT_FORMAT;
     }
-    if (inet_ntop(family, ipAddr->data, outBuf, outBufMaxSize) == NULL) {
-        return CMR_ERROR_BUFFER_TOO_SMALL;
-    }
+    /* cannot fail: the family is validated above and outBufMaxSize is NAME_MAX_SIZE
+     * (larger than INET6_ADDRSTRLEN) for every caller */
+    (void)inet_ntop(family, ipAddr->data, outBuf, outBufMaxSize);
     return (int32_t)strlen(outBuf);
 }
 
@@ -425,9 +419,6 @@ static int32_t CopyGeneralNameIp(const ASN1_OCTET_STRING *ipAddr, char *outBuf, 
  */
 static int32_t CopyGeneralNameOtherName(const OTHERNAME *otherName, char *outBuf, uint32_t outBufMaxSize)
 {
-    if (otherName == NULL || otherName->value == NULL) {
-        return CMR_ERROR_INVALID_CERT_FORMAT;
-    }
     switch (otherName->value->type) {
         case V_ASN1_UTF8STRING:
         case V_ASN1_NUMERICSTRING:
@@ -446,9 +437,6 @@ static int32_t CopyGeneralNameOtherName(const OTHERNAME *otherName, char *outBuf
 /* Copy one SAN directoryName entry in RFC 2253 text form, return its length. */
 static int32_t CopyGeneralNameDirName(const X509_NAME *dirName, char *outBuf, uint32_t outBufMaxSize)
 {
-    if (dirName == NULL) {
-        return CMR_ERROR_INVALID_CERT_FORMAT;
-    }
     int32_t ret = CMR_ERROR_INVALID_CERT_FORMAT;
     BIO *bio = BIO_new(BIO_s_mem());
     if (bio != NULL) {
@@ -457,11 +445,10 @@ static int32_t CopyGeneralNameDirName(const X509_NAME *dirName, char *outBuf, ui
         if (X509_NAME_print_ex(bio, dirName, 0, XN_FLAG_RFC2253) > 0) {
             length = (int32_t)BIO_get_mem_data(bio, &data);
         }
-        if (length > 0 && data != NULL) {
-            if ((uint32_t)length >= outBufMaxSize) {
+        if (length > 0) {
+            /* strncpy_s fails exactly when the text does not fit into outBuf */
+            if (strncpy_s(outBuf, outBufMaxSize, data, (size_t)length) != EOK) {
                 ret = CMR_ERROR_BUFFER_TOO_SMALL;
-            } else if (strncpy_s(outBuf, outBufMaxSize, data, length) != EOK) {
-                ret = CMR_ERROR_MEM_OPERATION_COPY;
             } else {
                 ret = length;
             }
@@ -475,25 +462,16 @@ static int32_t CopyGeneralNameDirName(const X509_NAME *dirName, char *outBuf, ui
 static int32_t CopyGeneralNameEdiPartyName(const EDIPARTYNAME *ediPartyName,
     char *outBuf, uint32_t outBufMaxSize)
 {
-    if (ediPartyName == NULL || ediPartyName->partyName == NULL) {
-        return CMR_ERROR_INVALID_CERT_FORMAT;
-    }
     return CopyGeneralNameString(ediPartyName->partyName, outBuf, outBufMaxSize);
 }
 
 /* Copy one SAN registeredID entry as dotted OID text, return its length. */
 static int32_t CopyGeneralNameRid(const ASN1_OBJECT *registeredID, char *outBuf, uint32_t outBufMaxSize)
 {
-    if (registeredID == NULL) {
-        return CMR_ERROR_INVALID_CERT_FORMAT;
-    }
-    /* with a NULL buffer OBJ_obj2txt still returns the full length the text needs */
-    int32_t length = OBJ_obj2txt(NULL, 0, registeredID, 1);
-    if (length <= 0 || (uint32_t)length >= outBufMaxSize) {
+    /* returns the full dotted text length even when the text is truncated */
+    int32_t length = OBJ_obj2txt(outBuf, (int)outBufMaxSize, registeredID, 1);
+    if ((uint32_t)length >= outBufMaxSize) { /* also catches a negative return */
         return CMR_ERROR_BUFFER_TOO_SMALL;
-    }
-    if (OBJ_obj2txt(outBuf, (int)outBufMaxSize, registeredID, 1) != length) {
-        return CMR_ERROR_INVALID_CERT_FORMAT;
     }
     return length;
 }
@@ -515,9 +493,6 @@ static int32_t CopyGeneralNameText(const GENERAL_NAME *genName, char *outBuf, ui
             return CopyGeneralNameString(genName->d.dNSName, outBuf, outBufMaxSize);
         case GEN_EMAIL:
             return CopyGeneralNameString(genName->d.rfc822Name, outBuf, outBufMaxSize);
-        case GEN_X400:
-            /* the ORAddress has no printable name form */
-            return CMR_ERROR_INVALID_CERT_FORMAT;
         case GEN_DIRNAME:
             return CopyGeneralNameDirName(genName->d.directoryName, outBuf, outBufMaxSize);
         case GEN_EDIPARTY:
@@ -528,7 +503,7 @@ static int32_t CopyGeneralNameText(const GENERAL_NAME *genName, char *outBuf, ui
             return CopyGeneralNameIp(genName->d.iPAddress, outBuf, outBufMaxSize);
         case GEN_RID:
             return CopyGeneralNameRid(genName->d.registeredID, outBuf, outBufMaxSize);
-        default:
+        default: /* GEN_X400 and unknown types have no printable name form */
             return CMR_ERROR_INVALID_CERT_FORMAT;
     }
 }
@@ -549,16 +524,12 @@ static int32_t GetX509SanName(const X509 *x509cert, struct CmBlob *displayName)
     char sanBuf[NAME_MAX_SIZE] = { 0 };
     for (int i = 0; i < sk_GENERAL_NAME_num(sanNames); ++i) {
         GENERAL_NAME *genName = sk_GENERAL_NAME_value(sanNames, i);
-        if (genName == NULL) {
-            continue;
-        }
         int32_t sanLen = CopyGeneralNameText(genName, sanBuf, sizeof(sanBuf));
-        if (sanLen <= 0 || (uint32_t)sanLen >= displayName->size) {
-            continue; /* entry unusable or too long, try the next one */
+        if (sanLen <= 0) {
+            continue; /* entry has no printable name, try the next one */
         }
-        if (memcpy_s(displayName->data, displayName->size, sanBuf, sanLen + 1) != EOK) {
-            ret = CMR_ERROR_MEM_OPERATION_COPY;
-            break;
+        if (memcpy_s(displayName->data, displayName->size, sanBuf, (size_t)sanLen + 1) != EOK) {
+            continue; /* entry does not fit the alias buffer, try the next one */
         }
         displayName->size = (uint32_t)sanLen + 1;
         ret = CM_SUCCESS;
@@ -571,12 +542,10 @@ static int32_t GetX509SanName(const X509 *x509cert, struct CmBlob *displayName)
 static int32_t CopyNoNameAlias(struct CmBlob *displayName)
 {
     uint32_t noNameLen = (uint32_t)strlen(CM_ALIAS_NAME_NULL);
-    if (displayName->size <= noNameLen) {
+    /* memcpy_s fails exactly when the no-name alias does not fit */
+    if (memcpy_s(displayName->data, displayName->size, CM_ALIAS_NAME_NULL, noNameLen + 1) != EOK) {
         CM_LOG_E("displayName size[%u] too small for no-name alias", displayName->size);
         return CMR_ERROR_BUFFER_TOO_SMALL;
-    }
-    if (memcpy_s(displayName->data, displayName->size, CM_ALIAS_NAME_NULL, noNameLen + 1) != EOK) {
-        return CMR_ERROR_MEM_OPERATION_COPY;
     }
     displayName->size = noNameLen + 1;
     return CM_SUCCESS;
