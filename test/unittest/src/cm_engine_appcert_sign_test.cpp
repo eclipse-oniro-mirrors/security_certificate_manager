@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "cert_manager.h"
+#include "cert_manager_auth_mgr.h"
 #include "cert_manager_check.h"
 #include "cert_manager_file_operator.h"
 #include "cert_manager_permission_check.h"
@@ -366,8 +367,9 @@ HWTEST_F(CmEngineAppCertTest, CmEngineInstallCredAppCert_003, TestSize.Level0)
     ASSERT_EQ(InstallP12Cert("EngineCred", CM_CREDENTIAL_STORE, INIT_INVALID_VALUE,
         CM_AUTH_STORAGE_LEVEL_EL2, &context, &keyUri), CM_SUCCESS);
 
-    /* uninstall removes file and rdb row and stays observable */
-    ASSERT_EQ(CmRemoveAppCert(&context, &keyUri, CM_CREDENTIAL_STORE), CM_SUCCESS);
+    /* uninstall removes file and rdb row and stays observable; going through
+     * the service entry point also covers its store-lock wrapper */
+    ASSERT_EQ(CmServiceRemoveAppCert(&context, &keyUri, CM_CREDENTIAL_STORE), CM_SUCCESS);
     EXPECT_NE(CmIsFileExist(uidDir.c_str(), reinterpret_cast<char *>(uriBuf)), CMR_OK);
 
     enum CmAuthStorageLevel level = CM_AUTH_STORAGE_LEVEL_EL2;
@@ -381,7 +383,7 @@ HWTEST_F(CmEngineAppCertTest, CmEngineInstallCredAppCert_003, TestSize.Level0)
         CMR_ERROR_NOT_EXIST);
 
     /* a second uninstall finds nothing left and reports it */
-    EXPECT_NE(CmRemoveAppCert(&context, &keyUri, CM_CREDENTIAL_STORE), CM_SUCCESS);
+    EXPECT_NE(CmServiceRemoveAppCert(&context, &keyUri, CM_CREDENTIAL_STORE), CM_SUCCESS);
 
     /* the list is empty again for this caller */
     struct CmBlob fileNames[MAX_COUNT_CERTIFICATE];
@@ -776,6 +778,62 @@ HWTEST_F(CmEngineAppCertTest, CmEngineAuthListEdge_001, TestSize.Level0)
 }
 
 /**
+ * @tc.name: CmEngineRemoveGrantEdge_001
+ * @tc.desc: removing a grant rejects uris without a null terminator and with a wrong uri type.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineAppCertTest, CmEngineRemoveGrantEdge_001, TestSize.Level0)
+{
+    MockHapToken mockHap;
+    struct CmContext context = BuildContext(0, TEST_APPCERT_UID);
+
+    /* six payload bytes without any embedded null fail the uri check */
+    uint8_t noNullBuf[] = { 'a', 'b', 'c', 'd', 'e', 'f', 0 };
+    struct CmBlob noNullUri = { sizeof(noNullBuf) - 1, noNullBuf };
+    EXPECT_EQ(CmAuthRemoveGrantedApp(&context, &noNullUri, TEST_APPCERT_OTHER_UID),
+        CMR_ERROR_INVALID_ARGUMENT_URI);
+
+    /* a certificate type uri passes the format check but fails the app key type check */
+    uint8_t certTypeBuf[MAX_LEN_URI] = { 0 };
+    struct CmBlob certTypeUri = StringBlobOn("oh:t=c;o=R7RmEdge;u=0;a=889901", certTypeBuf, sizeof(certTypeBuf));
+    EXPECT_EQ(CmAuthRemoveGrantedApp(&context, &certTypeUri, TEST_APPCERT_OTHER_UID),
+        CMR_ERROR_INVALID_ARGUMENT_URI);
+}
+
+/**
+ * @tc.name: CmEngineRemoveGrantEdge_002
+ * @tc.desc: a corrupted auth list file fails the grant removal without damaging the credential.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineAppCertTest, CmEngineRemoveGrantEdge_002, TestSize.Level0)
+{
+    MockHapToken mockHap;
+    struct CmContext context = BuildContext(0, TEST_APPCERT_UID);
+    uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+    struct CmBlob keyUri = { sizeof(uriBuf), uriBuf };
+    ASSERT_EQ(InstallP12Cert("R7RmAuthList", CM_CREDENTIAL_STORE, INIT_INVALID_VALUE,
+        CM_AUTH_STORAGE_LEVEL_EL1, &context, &keyUri), CM_SUCCESS);
+
+    uint8_t authUriBuf[MAX_LEN_URI] = { 0 };
+    struct CmBlob authUri = { sizeof(authUriBuf), authUriBuf };
+    ASSERT_EQ(CmServiceGrantAppCertificate(&context, &keyUri, TEST_APPCERT_OTHER_UID, &authUri), CM_SUCCESS);
+
+    /* replace the auth list file with garbage: the size validation inside
+     * the removal fails */
+    const std::string authListDir = std::string(CREDNTIAL_STORE) + "0/" + std::to_string(TEST_APPCERT_UID) +
+        "/authlist";
+    const std::string keyUriStr(reinterpret_cast<char *>(uriBuf));
+    ASSERT_EQ(CmFileRemove(authListDir.c_str(), keyUriStr.c_str()), CMR_OK);
+    const uint8_t garbage[] = { 0x01, 0x02, 0x03 };
+    ASSERT_EQ(CmFileWrite(authListDir.c_str(), keyUriStr.c_str(), 0, garbage, sizeof(garbage)), CMR_OK);
+
+    EXPECT_EQ(CmAuthRemoveGrantedApp(&context, &keyUri, TEST_APPCERT_OTHER_UID), CMR_ERROR_STORAGE);
+
+    /* the credential itself is unaffected and can still be uninstalled */
+    ASSERT_EQ(CmRemoveAppCert(&context, &keyUri, CM_CREDENTIAL_STORE), CM_SUCCESS);
+}
+
+/**
  * @tc.name: CmEngineAuthUriParsingEdge_001
  * @tc.desc: malformed uri type, client app and mac fields make an auth uri unusable.
  * @tc.type: FUNC
@@ -1091,12 +1149,12 @@ HWTEST_F(CmEngineAppCertTest, CmEngineRemoveAllAppCert_001, TestSize.Level0)
     /* the caller needs the full permission set */
     {
         MockHapToken commonOnly(COMMON_ONLY_PERMS);
-        EXPECT_EQ(CmRemoveAllAppCert(&context), CMR_ERROR_PERMISSION_DENIED);
+        EXPECT_EQ(CmServiceRemoveAllAppCert(&context), CMR_ERROR_PERMISSION_DENIED);
     }
 
     /* the scoped token removed the process token: restore the full permission set */
     MockHapToken mockHapAgain;
-    ASSERT_EQ(CmRemoveAllAppCert(&context), CM_SUCCESS);
+    ASSERT_EQ(CmServiceRemoveAllAppCert(&context), CM_SUCCESS);
 
     const std::string priDir = std::string(PRI_CREDNTIAL_STORE) + std::to_string(TEST_APPCERT_USER) +
         "/" + std::to_string(TEST_APPCERT_UID);
@@ -1144,7 +1202,7 @@ HWTEST_F(CmEngineAppCertTest, CmEngineRemoveAllNotSystemApp_001, TestSize.Level0
 {
     MockHapToken notSystemApp(CmTestCommon::DefaultPermissions(), false);
     struct CmContext context = BuildContext(TEST_APPCERT_USER, TEST_APPCERT_UID);
-    EXPECT_EQ(CmRemoveAllAppCert(&context), CMR_ERROR_NOT_SYSTEMP_APP);
+    EXPECT_EQ(CmServiceRemoveAllAppCert(&context), CMR_ERROR_NOT_SYSTEMP_APP);
 }
 
 namespace {

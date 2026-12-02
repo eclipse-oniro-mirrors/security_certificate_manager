@@ -1051,6 +1051,44 @@ HWTEST_F(CmEngineServiceTest, CmUninstallAllUserCert_001, TestSize.Level0)
 }
 
 /**
+ * @tc.name: CmUninstallAllUserCert_002
+ * @tc.desc: a regular file squatting on the user id path fails the directory snapshot.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineServiceTest, CmUninstallAllUserCert_002, TestSize.Level0)
+{
+    /* the user id path exists as a regular file: the snapshot opendir fails */
+    const uint8_t junk[] = "junk";
+    ASSERT_EQ(CmFileWrite(USER_CA_STORE, std::to_string(TEST_SERVICE_USER).c_str(), 0, junk, sizeof(junk)),
+        CMR_OK);
+
+    struct CmContext context = BuildContext(TEST_SERVICE_USER, TEST_SERVICE_UID);
+    EXPECT_EQ(CmUninstallAllUserCert(&context), CMR_ERROR_FILE_OPEN_DIR);
+}
+
+/**
+ * @tc.name: CmUninstallAllUserCert_003
+ * @tc.desc: a nested non-empty junk directory under the uid directory makes the uninstall fail.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineServiceTest, CmUninstallAllUserCert_003, TestSize.Level0)
+{
+    /* the uid directory contains a nested non-empty junk directory that the
+     * uid directory cleanup cannot remove */
+    const std::string uidDir = std::string(USER_CA_STORE) + std::to_string(TEST_SERVICE_USER) + "/" +
+        std::to_string(TEST_SERVICE_UID);
+    MakeDirOrExists(uidDir + "/junk");
+    const uint8_t junk[] = "junk";
+    ASSERT_EQ(CmFileWrite((uidDir + "/junk").c_str(), "keep", 0, junk, sizeof(junk)), CMR_OK);
+
+    struct CmContext context = BuildContext(TEST_SERVICE_USER, TEST_SERVICE_UID);
+    EXPECT_NE(CmUninstallAllUserCert(&context), CM_SUCCESS);
+
+    /* the unremovable junk survives the transaction and is cleaned by the fixture */
+    EXPECT_EQ(CmIsDirExist((uidDir + "/junk").c_str()), CMR_OK);
+}
+
+/**
  * @tc.name: CmInstallMultiUserCert_001
  * @tc.desc: multi certificate install validates arguments, buffer capacity and installs P7B chains.
  * @tc.type: FUNC
@@ -1104,6 +1142,26 @@ HWTEST_F(CmEngineServiceTest, CmInstallMultiUserCert_001, TestSize.Level0)
     const char *firstUri = reinterpret_cast<const char *>(outData.data() + sizeof(uint32_t));
     EXPECT_EQ(strcmp(firstUri, "oh:t=c;o=MultiAlias;u=8899;a=889901"), 0);
     g_installedUris.emplace_back(firstUri);
+}
+
+/**
+ * @tc.name: CmInstallMultiUserCert_002
+ * @tc.desc: an output blob too small to even hold the uri count field is rejected.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineServiceTest, CmInstallMultiUserCert_002, TestSize.Level0)
+{
+    struct CmContext context = BuildContext(TEST_SERVICE_USER, TEST_SERVICE_UID);
+    struct CmBlob userCert = g_p7bUserCert;
+    uint8_t aliasBuf[MAX_LEN_CERT_ALIAS] = { 0 };
+    ASSERT_EQ(strcpy_s(reinterpret_cast<char *>(aliasBuf), sizeof(aliasBuf), "MultiSmall"), EOK);
+    struct CmBlob certAlias = { sizeof("MultiSmall"), aliasBuf };
+
+    /* data is set but the size cannot hold the leading uri count field */
+    uint8_t outData[MAX_LEN_URI] = { 0 };
+    struct CmBlob smallUri = { sizeof(uint32_t) - 2, outData };
+    EXPECT_EQ(CmInstallMultiUserCert(&context, &userCert, &certAlias, CERT_STATUS_ENABLED, &smallUri),
+        CMR_ERROR_INVALID_ARGUMENT);
 }
 
 /**

@@ -569,6 +569,50 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineSetStatusBackupCert_001, TestSize.Leve
 }
 
 /**
+ * @tc.name: CmEngineSetStatusBackupCert_002
+ * @tc.desc: a regular file squatting on the config user id path fails the backup check.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineSetStatusBackupCert_002, TestSize.Level0)
+{
+    const std::string uri = "oh:t=c;o=EngineStConf;u=8899;a=889901";
+    uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+    ASSERT_EQ(strcpy_s(reinterpret_cast<char *>(uriBuf), sizeof(uriBuf), uri.c_str()), EOK);
+    struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
+    struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
+
+    /* the config user id path exists as a regular file: creating the uid
+     * level config directory below it fails */
+    const uint8_t junk[] = "junk";
+    ASSERT_EQ(CmFileWrite(CERT_BACKUP_CONFIG_ROOT_DIR, std::to_string(TEST_UE_USER).c_str(), 0, junk,
+        sizeof(junk)), CMR_OK);
+
+    EXPECT_EQ(CmSetStatusBackupCert(&context, &certUri, CM_USER_TRUSTED_STORE, CERT_STATUS_ENANLED),
+        CMR_ERROR_MAKE_DIR_FAIL);
+}
+
+/**
+ * @tc.name: CmEngineSetStatusBackupCert_003
+ * @tc.desc: a certificate file with garbage content fails the backup conversion.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineSetStatusBackupCert_003, TestSize.Level0)
+{
+    const std::string uri = "oh:t=c;o=EngineStGarb;u=8899;a=889901";
+    const std::string uidDir = MakeStoreUidDir(USER_CA_STORE, TEST_UE_USER, TEST_UE_UID);
+    const uint8_t garbage[] = "not-a-cert";
+    ASSERT_EQ(CmFileWrite(uidDir.c_str(), uri.c_str(), 0, garbage, sizeof(garbage)), CMR_OK);
+
+    uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+    ASSERT_EQ(strcpy_s(reinterpret_cast<char *>(uriBuf), sizeof(uriBuf), uri.c_str()), EOK);
+    struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
+    struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
+
+    /* the file is read raw, but the backup cannot parse it as a certificate */
+    EXPECT_EQ(CmSetStatusBackupCert(&context, &certUri, CM_USER_TRUSTED_STORE, CERT_STATUS_ENANLED), CM_FAILURE);
+}
+
+/**
  * @tc.name: CmEngineDeleteProcessInfoUser_001
  * @tc.desc: the user removed event wipes the whole user subtree including backups.
  * @tc.type: FUNC
@@ -636,6 +680,72 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoUser_001, TestSize.Le
     (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
     ASSERT_EQ(QueryCertProperty(priUri.c_str(), &prop), CM_SUCCESS);
     EXPECT_STREQ(prop.uri, "");
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoBackup_001
+ * @tc.desc: config and backup cleanup failures are swallowed by the event handler.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoBackup_001, TestSize.Level0)
+{
+    const uint8_t junk[] = "junk";
+
+    /* the config user id path exists as a regular file: the config
+     * traversal and the config dir removal both fail */
+    ASSERT_EQ(CmFileWrite(CERT_BACKUP_CONFIG_ROOT_DIR, std::to_string(TEST_UE_USER).c_str(), 0, junk,
+        sizeof(junk)), CMR_OK);
+
+    /* the backup user id directory contains a nested non-empty junk directory */
+    const std::string backupUserIdDir = std::string(CERT_BACKUP_ROOT_DIR) + "/" + std::to_string(TEST_UE_USER);
+    MakeDirOrExists(backupUserIdDir);
+    MakeDirOrExists(backupUserIdDir + "/junk");
+    ASSERT_EQ(CmFileWrite((backupUserIdDir + "/junk").c_str(), "keep", 0, junk, sizeof(junk)), CMR_OK);
+
+    /* both sides fail but the event still completes cleanly */
+    struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+
+    /* the unremovable junk survives and is cleaned by the fixture */
+    EXPECT_EQ(CmIsDirExist((backupUserIdDir + "/junk").c_str()), CMR_OK);
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoBackup_002
+ * @tc.desc: a failing backup cleanup with a clean config side is the first recorded failure.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoBackup_002, TestSize.Level0)
+{
+    const uint8_t junk[] = "junk";
+
+    /* only the backup user id directory contains unremovable junk: the
+     * auto-created config side stays clean, so the backup failure is the
+     * first and only one */
+    const std::string backupUserIdDir = std::string(CERT_BACKUP_ROOT_DIR) + "/" + std::to_string(TEST_UE_USER);
+    MakeDirOrExists(backupUserIdDir);
+    MakeDirOrExists(backupUserIdDir + "/junk");
+    ASSERT_EQ(CmFileWrite((backupUserIdDir + "/junk").c_str(), "keep", 0, junk, sizeof(junk)), CMR_OK);
+
+    struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+
+    EXPECT_EQ(CmIsDirExist((backupUserIdDir + "/junk").c_str()), CMR_OK);
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoBackup_003
+ * @tc.desc: a user without any backup data is cleaned up without leftovers.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoBackup_003, TestSize.Level0)
+{
+    /* nothing was ever backed up for the user: the event auto-creates and
+     * empties the user level directories and completes cleanly */
+    struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+    EXPECT_NE(CmIsDirExist((std::string(CERT_BACKUP_ROOT_DIR) + "/" + std::to_string(TEST_UE_USER)).c_str()),
+        CMR_OK);
 }
 
 /* Round-robin installs over the subjects, like an ipc worker hammering the
