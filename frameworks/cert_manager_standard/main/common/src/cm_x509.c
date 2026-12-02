@@ -406,9 +406,11 @@ static int32_t CopyGeneralNameIp(const ASN1_OCTET_STRING *ipAddr, char *outBuf, 
     } else {
         return CMR_ERROR_INVALID_CERT_FORMAT;
     }
-    /* cannot fail: the family is validated above and outBufMaxSize is NAME_MAX_SIZE
-     * (larger than INET6_ADDRSTRLEN) for every caller */
-    (void)inet_ntop(family, ipAddr->data, outBuf, outBufMaxSize);
+    /* returns NULL only for an unsupported family or a too-small buffer,
+     * neither of which can happen after the checks above */
+    if (inet_ntop(family, ipAddr->data, outBuf, outBufMaxSize) == NULL) {
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
     return (int32_t)strlen(outBuf);
 }
 
@@ -462,6 +464,9 @@ static int32_t CopyGeneralNameDirName(const X509_NAME *dirName, char *outBuf, ui
 static int32_t CopyGeneralNameEdiPartyName(const EDIPARTYNAME *ediPartyName,
     char *outBuf, uint32_t outBufMaxSize)
 {
+    if (ediPartyName == NULL || ediPartyName->partyName == NULL) {
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
     return CopyGeneralNameString(ediPartyName->partyName, outBuf, outBufMaxSize);
 }
 
@@ -525,8 +530,9 @@ static int32_t GetX509SanName(const X509 *x509cert, struct CmBlob *displayName)
     for (int i = 0; i < sk_GENERAL_NAME_num(sanNames); ++i) {
         GENERAL_NAME *genName = sk_GENERAL_NAME_value(sanNames, i);
         int32_t sanLen = CopyGeneralNameText(genName, sanBuf, sizeof(sanBuf));
-        if (sanLen <= 0) {
-            continue; /* entry has no printable name, try the next one */
+        /* sanLen + 1 must stay inside sanBuf to avoid an out-of-bounds read in memcpy_s */
+        if (sanLen <= 0 || sanLen >= (int32_t)sizeof(sanBuf)) {
+            continue; /* no printable name or text too long, try the next one */
         }
         if (memcpy_s(displayName->data, displayName->size, sanBuf, (size_t)sanLen + 1) != EOK) {
             continue; /* entry does not fit the alias buffer, try the next one */
