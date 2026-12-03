@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -17,11 +17,14 @@
 
 #include "securec.h"
 
+#include <memory>
+
 #include "cert_manager_api.h"
 #include "cm_log.h"
 #include "cm_mem.h"
 #include "cm_type.h"
 #include "cm_napi_common.h"
+#include "cm_metrics.h"
 
 namespace CMNapi {
 namespace {
@@ -43,7 +46,8 @@ struct UserCertAsyncContextT {
     struct CmBlob *certUri = nullptr;
     struct CertUriList *certUriList = nullptr;
     CmCertFileFormat certFormat = PEM_DER;
-    CmCertScope certScope = CM_ALL_USER;
+    CmCertScope certScope = CM_CURRENT_USER;
+    std::shared_ptr<OHOS::Security::CertManager::CmMetricsReport> metricsReport = nullptr;
 };
 using UserCertAsyncContext = UserCertAsyncContextT *;
 
@@ -85,6 +89,7 @@ static int32_t GetUserCertData(napi_env env, napi_value object, CmBlob **outCert
     napi_value result = GetUint8Array(env, object, *(userCert));
     if (result == nullptr) {
         CM_LOG_E("could not get userCert data");
+        CM_FREE_BLOB(*userCert);
         CM_FREE_PTR(userCert);
         return CMR_ERROR_INVALID_ARGUMENT;
     }
@@ -95,11 +100,31 @@ static int32_t GetUserCertData(napi_env env, napi_value object, CmBlob **outCert
 
 static napi_value ParseCertFormat(napi_env env, napi_value object, UserCertAsyncContext context)
 {
+    bool hasProperty = false;
+    napi_status status = napi_has_named_property(env, object, "certFormat", &hasProperty);
+    if (status != napi_ok) {
+        CM_LOG_E("Failed to check certFormat");
+        ThrowError(env, PARAM_ERROR, "Failed to get certFormat.", context->metricsReport.get());
+        return nullptr;
+    }
+    if (!hasProperty) {
+        context->certFormat = PEM_DER;
+        return GetInt32(env, 0);
+    }
+
     napi_value certFormatValue = nullptr;
-    napi_status status = napi_get_named_property(env, object, "certFormat", &certFormatValue);
+    status = napi_get_named_property(env, object, "certFormat", &certFormatValue);
     if (status != napi_ok || certFormatValue == nullptr) {
         return GetInt32(env, 0);
     }
+
+    napi_valuetype type = napi_undefined;
+    NAPI_CALL(env, napi_typeof(env, certFormatValue, &type));
+    if (type == napi_undefined) {
+        context->certFormat = PEM_DER;
+        return GetInt32(env, 0);
+    }
+
     uint32_t certFormat = PEM_DER;
     if (ParseUint32(env, certFormatValue, certFormat) == nullptr) {
         CM_LOG_E("parse uint32 failed");
@@ -120,12 +145,32 @@ static napi_value ParseCertFormat(napi_env env, napi_value object, UserCertAsync
 
 static napi_value ParseCertScope(napi_env env, napi_value object, UserCertAsyncContext context)
 {
+    bool hasProperty = false;
+    napi_status status = napi_has_named_property(env, object, "certScope", &hasProperty);
+    if (status != napi_ok) {
+        CM_LOG_E("Failed to check certScope");
+        ThrowError(env, PARAM_ERROR, "Failed to get certScope.", context->metricsReport.get());
+        return nullptr;
+    }
+    if (!hasProperty) {
+        context->certScope = CM_CURRENT_USER;
+        return GetInt32(env, 0);
+    }
+
     napi_value certScopeValue = nullptr;
-    napi_status status = napi_get_named_property(env, object, "certScope", &certScopeValue);
+    status = napi_get_named_property(env, object, "certScope", &certScopeValue);
     if (status != napi_ok || certScopeValue == nullptr) {
         return GetInt32(env, 0);
     }
-    uint32_t certScope = PEM_DER;
+
+    napi_valuetype type = napi_undefined;
+    NAPI_CALL(env, napi_typeof(env, certScopeValue, &type));
+    if (type == napi_undefined) {
+        context->certScope = CM_CURRENT_USER;
+        return GetInt32(env, 0);
+    }
+
+    uint32_t certScope = CM_CURRENT_USER;
     if (ParseUint32(env, certScopeValue, certScope) == nullptr) {
         CM_LOG_E("parse uint32 failed");
         return nullptr;
@@ -188,14 +233,14 @@ static napi_value ParseInstallUserCertParams(napi_env env, napi_callback_info in
     NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr));
 
     if (argc != CM_NAPI_USER_INSTALL_ARGS_CNT) {
-        ThrowError(env, PARAM_ERROR, "arguments count invalid when installing user cert");
+        ThrowError(env, PARAM_ERROR, "arguments count invalid when installing user cert", context->metricsReport.get());
         CM_LOG_E("arguments count is not expected when installing user cert");
         return nullptr;
     }
 
     napi_value result = ParseCertInfo(env, argv[0], context);
     if (result == nullptr) {
-        ThrowError(env, PARAM_ERROR, "get context type error");
+        ThrowError(env, PARAM_ERROR, "get context type error", context->metricsReport.get());
         CM_LOG_E("get CertBlob failed when installing user cert");
         return nullptr;
     }
@@ -380,19 +425,27 @@ static napi_value ConvertInstallCertResult(napi_env env, const UserCertAsyncCont
     return ConvertResultCertUri(env, context->certUri);
 }
 
-static void InstallUserCertComplete(napi_env env, napi_status status, void *data)
+static void InstallUserCertResolve(napi_env env, UserCertAsyncContext context)
 {
-    UserCertAsyncContext context = static_cast<UserCertAsyncContext>(data);
     napi_value result[RESULT_NUMBER] = { nullptr };
     if (context->errCode == CM_SUCCESS) {
         napi_create_uint32(env, 0, &result[0]);
         result[1] = ConvertInstallCertResult(env, context);
+        if (context->metricsReport != nullptr) {
+            context->metricsReport->Finish(CM_SUCCESS);
+        }
     } else {
-        result[0] = GenerateBusinessError(env, context->errCode);
+        result[0] = GenerateBusinessError(env, context->errCode, context->metricsReport.get());
         napi_get_undefined(env, &result[1]);
     }
 
     GeneratePromise(env, context->deferred, context->errCode, result, CM_ARRAY_SIZE(result));
+}
+
+static void InstallUserCertComplete(napi_env env, napi_status status, void *data)
+{
+    UserCertAsyncContext context = static_cast<UserCertAsyncContext>(data);
+    InstallUserCertResolve(env, context);
     FreeUserCertAsyncContext(env, context);
 }
 
@@ -413,25 +466,34 @@ static napi_value InstallUserCertAsyncWork(napi_env env, UserCertAsyncContext co
 
     napi_status status = napi_queue_async_work(env, context->asyncWork);
     if (status != napi_ok) {
-        ThrowError(env, PARAM_ERROR, "queue async work error");
+        ThrowError(env, PARAM_ERROR, "queue async work error", context->metricsReport.get());
         CM_LOG_E("queue async work failed when installing user cert");
+        DeferredResolveUndefined(env, context->deferred);
         return nullptr;
     }
     return promise;
 }
 
-static void UninstallAllUserCertComplete(napi_env env, napi_status status, void *data)
+static void UninstallAllUserCertResolve(napi_env env, UserCertAsyncContext context)
 {
-    UserCertAsyncContext context = static_cast<UserCertAsyncContext>(data);
     napi_value result[RESULT_NUMBER] = { nullptr };
     if (context->errCode == CM_SUCCESS) {
         napi_create_uint32(env, 0, &result[0]);
+        if (context->metricsReport != nullptr) {
+            context->metricsReport->Finish(CM_SUCCESS);
+        }
     } else {
-        result[0] = GenerateBusinessError(env, context->errCode);
+        result[0] = GenerateBusinessError(env, context->errCode, context->metricsReport.get());
     }
     napi_get_undefined(env, &result[1]);
 
     GeneratePromise(env, context->deferred, context->errCode, result, CM_ARRAY_SIZE(result));
+}
+
+static void UninstallAllUserCertComplete(napi_env env, napi_status status, void *data)
+{
+    UserCertAsyncContext context = static_cast<UserCertAsyncContext>(data);
+    UninstallAllUserCertResolve(env, context);
     FreeUserCertAsyncContext(env, context);
 }
 
@@ -458,8 +520,9 @@ static napi_value UninstallAllUserCertAsyncWork(napi_env env, UserCertAsyncConte
 
     napi_status status = napi_queue_async_work(env, context->asyncWork);
     if (status != napi_ok) {
-        ThrowError(env, PARAM_ERROR, "queue async work error");
+        ThrowError(env, PARAM_ERROR, "queue async work error", context->metricsReport.get());
         CM_LOG_E("queue async work failed uninstall all user cert");
+        DeferredResolveUndefined(env, context->deferred);
         return nullptr;
     }
     return promise;
@@ -493,12 +556,17 @@ static int32_t InstallUserCertSyncExecute(CmBlob *userCert, const CmCertScope sc
 napi_value CMNapiInstallUserTrustedCert(napi_env env, napi_callback_info info)
 {
     CM_LOG_I("install user trusted cert enter");
+    OHOS::Security::CertManager::CmMetricsReport report("installUserTrustedCertificate");
+    report.Start();
 
     UserCertAsyncContext context = InitUserCertAsyncContext();
     if (context == nullptr) {
         CM_LOG_E("init install user cert context failed");
+        report.Finish(INNER_FAILURE);
         return nullptr;
     }
+    auto reportHolder = std::make_shared<OHOS::Security::CertManager::CmMetricsReport>(std::move(report));
+    context->metricsReport = reportHolder;
 
     napi_value result = ParseInstallUserCertParams(env, info, context);
     if (result == nullptr) {
@@ -520,6 +588,8 @@ napi_value CMNapiInstallUserTrustedCert(napi_env env, napi_callback_info info)
 
 napi_value CMNapiInstallUserTrustedCertSync(napi_env env, napi_callback_info info)
 {
+    OHOS::Security::CertManager::CmMetricsReport report("installUserTrustedCertificateSync");
+    report.Start();
     CM_LOG_I("install user trusted cert sync enter");
 
     CmBlob *userCert = nullptr;
@@ -545,24 +615,30 @@ napi_value CMNapiInstallUserTrustedCertSync(napi_env env, napi_callback_info inf
     FreeCmBlob(userCert);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("install user cert sync failed, ret = %d", ret);
-        napi_throw(env, GenerateBusinessError(env, ret));
+        napi_throw(env, GenerateBusinessError(env, ret, &report));
         return nullptr;
     }
-    
+
     napi_value result = ConvertResultCertUri(env, &certUri);
     CM_LOG_I("install user trusted cert sync end");
+    report.Finish(CM_SUCCESS);
     return result;
 }
 
 napi_value CMNapiUninstallAllUserTrustedCert(napi_env env, napi_callback_info info)
 {
     CM_LOG_I("uninstall all user trusted cert enter");
+    OHOS::Security::CertManager::CmMetricsReport report("uninstallAllUserTrustedCertificate");
+    report.Start();
 
     UserCertAsyncContext context = InitUserCertAsyncContext();
     if (context == nullptr) {
         CM_LOG_E("init uninstall all user cert context failed");
+        report.Finish(INNER_FAILURE);
         return nullptr;
     }
+    auto reportHolder = std::make_shared<OHOS::Security::CertManager::CmMetricsReport>(std::move(report));
+    context->metricsReport = reportHolder;
 
     napi_value result = UninstallAllUserCertAsyncWork(env, context);
     if (result == nullptr) {
@@ -577,6 +653,8 @@ napi_value CMNapiUninstallAllUserTrustedCert(napi_env env, napi_callback_info in
 
 napi_value CMNapiUninstallUserCertSync(napi_env env, napi_callback_info info)
 {
+    OHOS::Security::CertManager::CmMetricsReport report("uninstallUserTrustedCertificateSync");
+    report.Start();
     CM_LOG_I("uninstall user trusted cert sync enter");
 
     UserCertAsyncContext context = InitUserCertAsyncContext();
@@ -603,7 +681,9 @@ napi_value CMNapiUninstallUserCertSync(napi_env env, napi_callback_info info)
 
     if (ret != CM_SUCCESS) {
         CM_LOG_E("uninstall user cert sync failed, ret = %d", ret);
-        napi_throw(env, GenerateBusinessError(env, ret));
+        napi_throw(env, GenerateBusinessError(env, ret, &report));
+    } else {
+        report.Finish(CM_SUCCESS);
     }
 
     FreeUserCertAsyncContext(env, context);

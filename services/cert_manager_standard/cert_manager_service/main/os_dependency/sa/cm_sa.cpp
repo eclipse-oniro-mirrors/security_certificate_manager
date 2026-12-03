@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -24,11 +24,15 @@
 #include "system_ability_definition.h"
 
 #include "cert_manager.h"
+#include "cm_cloud_policy_sync.h"
 #include "cm_event_observer.h"
 #include "cm_event_process.h"
 #include "cm_log.h"
 #include "cm_mem.h"
 #include "cm_ipc_service.h"
+#include "cm_ukey_auth_dialog_ipc_service.h"
+#include "cm_ukey_auth_dialog_manager.h"
+#include "cert_manager_revocation_cache.h"
 #include "cert_manager_updateflag.h"
 #include "cm_report_wrapper.h"
 #include "cm_response.h"
@@ -63,6 +67,8 @@ struct CmParcelIpcPoint {
 static struct CmParcelIpcPoint g_cmParcelIpcHandler[] = {
     { CM_MSG_GET_UKEY_CERTIFICATE_LIST, CmIpcServiceGetUkeyCertList },
     { CM_MSG_GET_UKEY_CERTIFICATE, CmIpcServiceGetUkeyCert },
+    { CM_MSG_IMPORT_UKEY_CERTIFICATE, CmIpcServiceImportUkeyCert },
+    { CM_MSG_REPORT_UKEY_AUTH_RESULT, CmIpcServiceReportUkeyAuthResult },
 };
 
 struct CmIpcPoint {
@@ -99,6 +105,11 @@ static struct CmIpcPoint g_cmIpcHandler[] = {
     { CM_MSG_GET_CERTIFICATE_INFO, CmIpcServiceGetCertificateInfo },
     { CM_MSG_SET_CERTIFICATE_STATUS, CmIpcServiceSetCertStatus },
     { CM_MSG_CHECK_APP_PERMISSION, CmIpcServiceCheckAppPermission },
+
+    { CM_MSG_SET_CERT_MANAGER_CONFIG, CmIpcServiceSetCertManagerConfig },
+    { CM_MSG_GET_CERT_MANAGER_CONFIG, CmIpcServiceGetCertManagerConfig },
+    { CM_MSG_SAVE_REVOCATION_CACHE, CmIpcServiceSaveRevocationCache },
+    { CM_MSG_FIND_CERTIFICATE, CmIpcServiceFindCertificate },
 };
 
 static void SubscribEvent()
@@ -116,12 +127,24 @@ static void SubscribEvent()
     return;
 }
 
+static void *SubscribEventAdapter(void *)
+{
+    SubscribEvent();
+    return nullptr;
+}
+
 static void CmSubscribeSystemEvent()
 {
     pthread_t subscribeThread;
-    if ((pthread_create(&subscribeThread, nullptr, (void *(*)(void *))SubscribEvent, nullptr)) == -1) {
-        CM_LOG_E("create thread failed");
+    int32_t ret = pthread_create(&subscribeThread, nullptr, SubscribEventAdapter, nullptr);
+    if (ret != 0) {
+        CM_LOG_E("create thread failed, ret = %d", ret);
         return;
+    }
+
+    ret = pthread_detach(subscribeThread);
+    if (ret != 0) {
+        CM_LOG_E("pthread_detach failed, ret = %d", ret);
     }
 
     CM_LOG_D("create thread success");
@@ -160,7 +183,11 @@ static int32_t ProcessMessage(uint32_t code, uint32_t outSize, const struct CmBl
                 CM_LOG_E("Malloc outData failed.");
                 return CMR_ERROR_MALLOC_FAIL;
             }
-            (void)memset_s(outData.data, outData.size, 0, outData.size);
+            if (memset_s(outData.data, outData.size, 0, outData.size) != EOK) {
+                CM_LOG_E("clear outData failed.");
+                CM_FREE_BLOB(outData);
+                return CMR_ERROR_MEM_OPERATION_COPY;
+            }
         }
         g_cmIpcHandler[i].handler(static_cast<const struct CmBlob *>(&srcData), &outData,
             reinterpret_cast<const struct CmContext *>(&reply));
@@ -189,10 +216,27 @@ int32_t CertManagerService::Init()
     if (!registerToService_) {
         if (unloadHandler == nullptr) {
             auto runner = AppExecFwk::EventRunner::Create("unload");
+            if (runner == nullptr) {
+                CM_LOG_E("EventRunner create failed");
+                return CMR_ERROR_SA_START_PUBLISH_FAILED;
+            }
             unloadHandler = std::make_shared<AppExecFwk::EventHandler>(runner);
         }
 
         DelayUnload();
+        /* During a UKey dialog session (WAITING_REPORT) no IPC arrives, so
+         * the idle-unload timer is not reset by OnRemoteRequest; inject a
+         * renewal hook so the manager's periodic keep-alive task keeps the
+         * SA alive (spec §9.4). The dialog static library must not depend on
+         * cm_sa.h, hence the SA side injects it. */
+        CmUkeyAuthDialogManager::GetInstance().SetUnloadRenewal(
+            []() { CertManagerService::GetInstance().DelayUnload(); });
+        /* the cloud revocation policy sync round runs on the pool with no
+         * IPC traffic either, so the same renewal injection keeps the SA
+         * alive across the round (the sync module must not depend on
+         * cm_sa.h, hence the injection here) */
+        CmCloudPolicySyncSetUnloadRenewal(
+            []() { CertManagerService::GetInstance().DelayUnload(); });
         if (!Publish(this)) {
             CM_LOG_E("CertManagerService::Init Publish Failed");
             return CMR_ERROR_SA_START_PUBLISH_FAILED;
@@ -205,22 +249,25 @@ int32_t CertManagerService::Init()
     return CM_SUCCESS;
 }
 
-static int32_t GetSrcData(MessageParcel &data, struct CmBlob *srcData)
+static int32_t GetSrcDataBody(MessageParcel &data, uint32_t size, struct CmBlob *srcData)
 {
-    srcData->size = static_cast<uint32_t>(data.ReadUint32());
-    if (IsInvalidLength(srcData->size)) {
-        CM_LOG_E("srcData size is invalid, size:%u", srcData->size);
-        return CMR_ERROR_IPC_PARAM_SIZE_INVALID;
-    }
+    srcData->size = size;
     srcData->data = static_cast<uint8_t *>(CmMalloc(srcData->size));
     if (srcData->data == nullptr) {
         CM_LOG_E("Malloc srcData failed.");
         return CMR_ERROR_MALLOC_FAIL;
     }
-    const uint8_t *pdata = data.ReadBuffer(static_cast<size_t>(srcData->size));
+    const uint8_t *bufferData = data.ReadBuffer(static_cast<size_t>(srcData->size));
+    const uint8_t *pdata;
+    if (bufferData == nullptr) {
+        CM_LOG_E("ReadBuffer failed.");
+        pdata = static_cast<const uint8_t *>(data.ReadRawData(static_cast<size_t>(srcData->size)));
+    } else {
+        pdata = bufferData;
+    }
     if (pdata == nullptr) {
         CM_FREE_BLOB(*srcData);
-        CM_LOG_E("CMR_ERROR_NULL_POINTER");
+        CM_LOG_E("ReadBuffer and ReadRawData both failed.");
         return CMR_ERROR_NULL_POINTER;
     }
     if (memcpy_s(srcData->data, srcData->size, pdata, srcData->size) != EOK) {
@@ -229,6 +276,54 @@ static int32_t GetSrcData(MessageParcel &data, struct CmBlob *srcData)
         return CMR_ERROR_MEM_OPERATION_COPY;
     }
     return CM_SUCCESS;
+}
+
+static int32_t GetSrcData(MessageParcel &data, struct CmBlob *srcData)
+{
+    uint32_t size = static_cast<uint32_t>(data.ReadUint32());
+    if (IsInvalidLength(size)) {
+        CM_LOG_E("srcData size is invalid, size:%u", size);
+        return CMR_ERROR_IPC_PARAM_SIZE_INVALID;
+    }
+    return GetSrcDataBody(data, size, srcData);
+}
+
+/* OPEN request layout [uint32 size][remote object][buffer]: the client
+ * callback stub sits before the buffer (WriteBuffer pads the tail while
+ * ReadBuffer does not skip the pad, so an object must not be written after a
+ * non-aligned buffer), hence OPEN parses on its own ahead of the generic
+ * GetSrcData; the response is written by the handler via
+ * CmSendResponse(context=reply). */
+static void HandleOpenUkeyAuthDialogRequest(uint32_t code, MessageParcel &data, MessageParcel &reply)
+{
+    uint32_t openBlobSize = static_cast<uint32_t>(data.ReadUint32());
+    if (IsInvalidLength(openBlobSize)) {
+        CM_LOG_E("open dialog srcData size is invalid, size:%u", openBlobSize);
+        CmSendResponse(reinterpret_cast<const struct CmContext *>(&reply),
+            CMR_ERROR_IPC_PARAM_SIZE_INVALID, nullptr);
+        return;
+    }
+    sptr<IRemoteObject> remoteCallback = data.ReadRemoteObject();
+    if (remoteCallback == nullptr) {
+        CM_LOG_E("open ukey dialog read remote callback null");
+        CmSendResponse(reinterpret_cast<const struct CmContext *>(&reply), CMR_ERROR_NULL_POINTER, nullptr);
+        return;
+    }
+    struct CmBlob openSrcData = { 0, nullptr };
+    int32_t openRet = GetSrcDataBody(data, openBlobSize, &openSrcData);
+    if (openRet != CM_SUCCESS) {
+        CM_LOG_E("open dialog GetSrcDataBody failed!");
+        CmSendResponse(reinterpret_cast<const struct CmContext *>(&reply), openRet, nullptr);
+        return;
+    }
+    if (code == static_cast<uint32_t>(CM_MSG_OPEN_UKEY_AUTH_DIALOG_FOR_DRIVER)) {
+        CmIpcServiceOpenUkeyAuthDialogForDriver(code, &openSrcData,
+            reinterpret_cast<const struct CmContext *>(&reply), remoteCallback);
+    } else {
+        CmIpcServiceOpenUkeyAuthDialog(code, &openSrcData,
+            reinterpret_cast<const struct CmContext *>(&reply), remoteCallback);
+    }
+    CM_FREE_BLOB(openSrcData);
 }
 
 int CertManagerService::OnRemoteRequest(uint32_t code, MessageParcel &data,
@@ -252,8 +347,16 @@ int CertManagerService::OnRemoteRequest(uint32_t code, MessageParcel &data,
     DelayUnload();
     uint32_t outSize = 0;
     if (code != static_cast<uint32_t>(CM_MSG_GET_UKEY_CERTIFICATE_LIST) &&
-        code != static_cast<uint32_t>(CM_MSG_GET_UKEY_CERTIFICATE)) {
+        code != static_cast<uint32_t>(CM_MSG_GET_UKEY_CERTIFICATE) &&
+        code != static_cast<uint32_t>(CM_MSG_OPEN_UKEY_AUTH_DIALOG) &&
+        code != static_cast<uint32_t>(CM_MSG_OPEN_UKEY_AUTH_DIALOG_FOR_DRIVER) &&
+        code != static_cast<uint32_t>(CM_MSG_REPORT_UKEY_AUTH_RESULT)) {
         outSize = static_cast<uint32_t>(data.ReadUint32());
+    }
+    if (code == static_cast<uint32_t>(CM_MSG_OPEN_UKEY_AUTH_DIALOG) ||
+        code == static_cast<uint32_t>(CM_MSG_OPEN_UKEY_AUTH_DIALOG_FOR_DRIVER)) {
+        HandleOpenUkeyAuthDialogRequest(code, data, reply);
+        return NO_ERROR;
     }
     struct CmBlob srcData = { 0, nullptr };
     int32_t ret = CM_SUCCESS;
@@ -278,6 +381,17 @@ void CertManagerService::OnStart(const SystemAbilityOnDemandReason& startReason)
 
     if (runningState_ == STATE_RUNNING) {
         CM_LOG_I("CertManagerService has already Started");
+        /* an OnStart re-entry (an on-demand start reason arriving while
+         * the SA is alive) still re-kicks the cloud policy sync round,
+         * not only the first start. The single-flight gate keeps rounds
+         * from stacking: a re-entry arriving while a round is still
+         * queued is covered (the round reads the cloud version when it
+         * starts), while a re-entry arriving while a round is already
+         * running is dropped -- that round has read the cloud version
+         * already, and the change the re-entry carries is only picked
+         * up by the next trigger (a later re-entry, an SA restart or
+         * an HSDR event) */
+        CmCloudPolicySyncStart();
         return;
     }
 
@@ -288,6 +402,7 @@ void CertManagerService::OnStart(const SystemAbilityOnDemandReason& startReason)
         CmReport(__func__, &context, nullptr, ret);
         return;
     }
+    CmSetRevocationEvictReporter(WriteRevocationEvictEvent);
 
     ret = Init();
     if (ret != CM_SUCCESS) {
@@ -300,7 +415,7 @@ void CertManagerService::OnStart(const SystemAbilityOnDemandReason& startReason)
     if (startReason.GetId() == OnDemandReasonId::COMMON_EVENT &&
         startReason.GetName() == USER_REMOVED_EVENT) {
         struct CmContext context = { 0, INVALID_VALUE, {0} };
-        context.userId = (uint32_t)startReason.GetExtraData().GetCode();
+        context.userId = static_cast<uint32_t>(startReason.GetExtraData().GetCode());
         CM_LOG_D("user remove event, userId = %u", context.userId);
         CmDeleteProcessInfo(&context);
     }
@@ -312,6 +427,10 @@ void CertManagerService::OnStart(const SystemAbilityOnDemandReason& startReason)
     CM_LOG_I("CertManagerService start success.");
 
     (void)CmBackupAllSaUserCerts();
+
+    /* cloud revocation policy sync round: fire-and-forget on the pool,
+     * never blocks the startup; a post failure only logs */
+    CmCloudPolicySyncStart();
 }
 
 void CertManagerService::OnAddSystemAbility(int32_t systemAbilityId, const std::string &deviceId)

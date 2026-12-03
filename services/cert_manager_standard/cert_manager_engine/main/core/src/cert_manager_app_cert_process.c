@@ -48,6 +48,11 @@
 #define CM_RSA_KEYPAIR_CNT 3
 #define CURVE25519_KEY_LEN_BYTES 32
 #define CM_OPENSSL_SUCCESS 1
+/* the legacy code staged rsa components through a fixed 4096-byte buffer, so
+ * anything beyond that used to overflow the copy; keep the same byte limit
+ * here. Keys within it (up to 32768 bits) still face the HUKS key-size policy
+ * at import time. */
+#define CM_RSA_KEY_MAX_BYTES 4096
 
 static int32_t TransEccKeyToKeyBlob(const EC_KEY *eccKey, const struct HksKeyMaterialEcc *keyMaterial,
     struct CmBlob *rawMaterial)
@@ -139,9 +144,86 @@ static int32_t SaveKeyMaterialEcc(const EC_KEY *eccKey, const uint32_t keySize,
     return ret;
 }
 
+static int32_t CheckRsaKeyComponents(const RSA *rsa, const uint32_t keyByteLen)
+{
+    const BIGNUM *n = RSA_get0_n(rsa);
+    const BIGNUM *e = RSA_get0_e(rsa);
+    const BIGNUM *d = RSA_get0_d(rsa);
+    if ((n == NULL) || (e == NULL) || (d == NULL)) {
+        CM_LOG_E("rsa key components are null");
+        return CMR_ERROR_OPENSSL_FAIL;
+    }
+    if (((uint32_t)BN_num_bytes(n) > keyByteLen) || ((uint32_t)BN_num_bytes(e) > keyByteLen) ||
+        ((uint32_t)BN_num_bytes(d) > keyByteLen)) {
+        CM_LOG_E("rsa key component size exceed limit");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    return CM_SUCCESS;
+}
+
+/* RSA key blob layout: struct HksKeyMaterialRsa + nData + eData + dData (compact, no padding).
+ * nSize/eSize/dSize store the actual byte length of each component so HUKS (including the
+ * TEE side) can parse the blob correctly. A heap buffer of keyByteLen bytes is used for
+ * BN_bn2bin, which is bounded by CheckRsaKeyComponents, so oversized components cannot overflow. */
+static int32_t TransRsaKeyToKeyBlob(const RSA *rsa, const uint32_t keySize,
+    const uint32_t keyByteLen, uint8_t *rawMaterial, const uint32_t rawMaterialLen)
+{
+    struct HksKeyMaterialRsa *keyMaterial = (struct HksKeyMaterialRsa *)rawMaterial;
+    keyMaterial->keyAlg = HKS_ALG_RSA;
+    keyMaterial->keySize = keySize;
+
+    uint8_t *tmpBuff = (uint8_t *)CMMalloc(keyByteLen);
+    if (tmpBuff == NULL) {
+        CM_LOG_E("malloc rsa tmp buffer failed");
+        return CMR_ERROR_MALLOC_FAIL;
+    }
+    (void)memset_s(tmpBuff, keyByteLen, 0, keyByteLen);
+
+    int32_t ret = CM_SUCCESS;
+    uint32_t offset = sizeof(*keyMaterial);
+    do {
+        keyMaterial->nSize = (uint32_t)BN_bn2bin(RSA_get0_n(rsa), tmpBuff);
+        if (memcpy_s(rawMaterial + offset, rawMaterialLen - offset, tmpBuff, keyMaterial->nSize) != EOK) {
+            CM_LOG_E("copy rsa n failed");
+            ret = CMR_ERROR_MEM_OPERATION_COPY;
+            break;
+        }
+
+        offset += keyMaterial->nSize;
+        keyMaterial->eSize = (uint32_t)BN_bn2bin(RSA_get0_e(rsa), tmpBuff);
+        if (memcpy_s(rawMaterial + offset, rawMaterialLen - offset, tmpBuff, keyMaterial->eSize) != EOK) {
+            CM_LOG_E("copy rsa e failed");
+            ret = CMR_ERROR_MEM_OPERATION_COPY;
+            break;
+        }
+
+        offset += keyMaterial->eSize;
+        keyMaterial->dSize = (uint32_t)BN_bn2bin(RSA_get0_d(rsa), tmpBuff);
+        if (memcpy_s(rawMaterial + offset, rawMaterialLen - offset, tmpBuff, keyMaterial->dSize) != EOK) {
+            CM_LOG_E("copy rsa d failed");
+            ret = CMR_ERROR_MEM_OPERATION_COPY;
+            break;
+        }
+    } while (0);
+
+    (void)memset_s(tmpBuff, keyByteLen, 0, keyByteLen);
+    CMFree(tmpBuff);
+    return ret;
+}
+
 static int32_t SaveKeyMaterialRsa(const RSA *rsa, const uint32_t keySize, struct CmBlob *keyOut)
 {
     const uint32_t keyByteLen = keySize / CM_BITS_PER_BYTE;
+    if ((keyByteLen == 0) || (keyByteLen > CM_RSA_KEY_MAX_BYTES)) {
+        CM_LOG_E("rsa key size %u out of range", keySize);
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    int32_t ret = CheckRsaKeyComponents(rsa, keyByteLen);
+    if (ret != CM_SUCCESS) {
+        return ret;
+    }
+
     const uint32_t rawMaterialLen = sizeof(struct HksKeyMaterialRsa) + keyByteLen * CM_RSA_KEYPAIR_CNT;
     uint8_t *rawMaterial = (uint8_t *)CMMalloc(rawMaterialLen);
     if (rawMaterial == NULL) {
@@ -149,47 +231,17 @@ static int32_t SaveKeyMaterialRsa(const RSA *rsa, const uint32_t keySize, struct
     }
     (void)memset_s(rawMaterial, rawMaterialLen, 0, rawMaterialLen);
 
-    struct HksKeyMaterialRsa *keyMaterial = (struct HksKeyMaterialRsa *)rawMaterial;
-    keyMaterial->keyAlg = HKS_ALG_RSA;
-    keyMaterial->keySize = keySize;
-
-    uint8_t tmpBuff[HKS_RSA_KEY_SIZE_4096] = {0};
-    int32_t ret = CMR_ERROR_MEM_OPERATION_COPY;
-    do {
-        uint32_t offset = sizeof(*keyMaterial);
-        keyMaterial->nSize = (uint32_t)BN_bn2bin(RSA_get0_n(rsa), tmpBuff);
-        if (memcpy_s(rawMaterial + offset, keyByteLen, tmpBuff, keyMaterial->nSize) != EOK) {
-            CM_LOG_E("copy rsa n failed");
-            break;
-        }
-
-        offset += keyMaterial->nSize;
-        keyMaterial->eSize = (uint32_t)BN_bn2bin(RSA_get0_e(rsa), tmpBuff);
-        if (memcpy_s(rawMaterial + offset, keyByteLen, tmpBuff, keyMaterial->eSize) != EOK) {
-            CM_LOG_E("copy rsa e failed");
-            break;
-        }
-
-        offset += keyMaterial->eSize;
-        keyMaterial->dSize = (uint32_t)BN_bn2bin(RSA_get0_d(rsa), tmpBuff);
-        if (memcpy_s(rawMaterial + offset, keyByteLen, tmpBuff, keyMaterial->dSize) != EOK) {
-            CM_LOG_E("copy rsa d failed");
-            break;
-        }
-
-        keyOut->data = rawMaterial;
-        keyOut->size = sizeof(struct HksKeyMaterialRsa) + keyMaterial->nSize + keyMaterial->eSize + keyMaterial->dSize;
-        ret = CM_SUCCESS;
-    } while (0);
-
-    (void)memset_s(tmpBuff, sizeof(tmpBuff), 0, sizeof(tmpBuff));
+    ret = TransRsaKeyToKeyBlob(rsa, keySize, keyByteLen, rawMaterial, rawMaterialLen);
     if (ret != CM_SUCCESS) {
         (void)memset_s(rawMaterial, rawMaterialLen, 0, rawMaterialLen);
         CMFree(rawMaterial);
-        rawMaterial = NULL;
+        return ret;
     }
 
-    return ret;
+    const struct HksKeyMaterialRsa *km = (const struct HksKeyMaterialRsa *)rawMaterial;
+    keyOut->data = rawMaterial;
+    keyOut->size = sizeof(struct HksKeyMaterialRsa) + km->nSize + km->eSize + km->dSize;
+    return CM_SUCCESS;
 }
 
 static int32_t SaveKeyMaterialCurve25519(uint32_t algType, const EVP_PKEY *pKey, struct CmBlob *keyOut)
@@ -469,7 +521,10 @@ static int32_t GetCredCertName(struct CmContext *context, const struct CmAppCert
         ret = GetSubjectNameAndAlias(cert, certParam->certAlias, certName->subjectName, certName->displayName);
         if (ret != CM_SUCCESS) {
             CM_LOG_E("Failed to get alias from subject name");
-            break;
+            if (certName->displayName->size > 0) {
+                certName->displayName->data[0] = '\0';
+                certName->displayName->size = 1;
+            }
         }
 
         ret = GetObjNameFromCertData(certParam->appCert, certParam->certAlias,
@@ -581,6 +636,7 @@ int32_t CmInstallAppCertPro(
         }
     } while (0);
 
+    (void)memset_s(&appCert, sizeof(struct AppCert), 0, sizeof(struct AppCert));
     EVP_PKEY_free(priKey);
     return ret;
 }

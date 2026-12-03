@@ -33,6 +33,8 @@
 #include "cm_napi_get_app_cert_list_by_uid.h"
 #include "cm_napi_get_ukey_cert_list.h"
 #include "cm_napi_get_ukey_cert.h"
+#include "cm_napi_import_ukey_cert.h"
+#include "cm_napi_get_cert_manager_config.h"
 
 namespace CMNapi {
     inline void AddInt32Property(napi_env env, napi_value object, const char *name, int32_t value)
@@ -52,7 +54,6 @@ namespace CMNapi {
         AddInt32Property(env, errorCode, "CM_ERROR_INCORRECT_FORMAT", INVALID_CERT_FORMAT);
         AddInt32Property(env, errorCode, "CM_ERROR_MAX_CERT_COUNT_REACHED", MAX_CERT_COUNT_REACHED);
         AddInt32Property(env, errorCode, "CM_ERROR_NO_AUTHORIZATION", NO_AUTHORIZATION);
-        AddInt32Property(env, errorCode, "CM_ERROR_ALIAS_LENGTH_REACHED_LIMIT", ALIAS_LENGTH_REACHED_LIMIT);
         AddInt32Property(env, errorCode, "CM_ERROR_DEVICE_ENTER_ADVSECMODE", DEVICE_ENTER_ADVSECMODE);
         AddInt32Property(env, errorCode, "CM_ERROR_PASSWORD_IS_ERR", PASSWORD_IS_ERROR);
         AddInt32Property(env, errorCode, "CM_ERROR_STORE_PATH_NOT_SUPPORTED", STORE_PATH_NOT_SUPPORTED);
@@ -216,9 +217,12 @@ extern "C" {
         DECLARE_NAPI_FUNCTION("getSystemAppCertificate", CMNapiGetSystemAppCertInfo),
         /* get store path */
         DECLARE_NAPI_FUNCTION("getCertificateStorePath", CMNapiGetCertStorePath),
+        /* cert manager config */
+        DECLARE_NAPI_FUNCTION("getCertManagerConfig", CMNapiGetCertManagerConfig),
         /* ukey cred */
         DECLARE_NAPI_FUNCTION("getUkeyCertificateList", CMNapiGetUkeyCertList),
         DECLARE_NAPI_FUNCTION("getUkeyCertificate", CMNapiGetUkeyCert),
+        DECLARE_NAPI_FUNCTION("importUkeyCertificate", CMNapiImportUkeyCert),
     };
 
     static napi_value CMNapiRegister(napi_env env, napi_value exports)

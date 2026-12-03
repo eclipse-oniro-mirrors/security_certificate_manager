@@ -307,8 +307,9 @@ int32_t CmBackupUserCert(const struct CmContext *context, const struct CmBlob *c
         }
     } while (0);
 
-    if (certPemDataNeedFree == true)
+    if (certPemDataNeedFree == true) {
         CM_FREE_BLOB(certPemData);
+    }
 
     FreeCertContext(userCertX509);
 
@@ -392,6 +393,7 @@ static int32_t UpdateUserCerts(uint32_t userId, const char *userIdPath)
         ret = CmUidLayerGetFileCountAndNames(uidPath, fileNames, MAX_COUNT_CERTIFICATE, &fileCounts);
         if (ret != CM_SUCCESS) {
             CM_LOG_E("Get file count and names from path of userId layer failed");
+            CmFreeFileNames(fileNames, fileCounts);
             continue;
         }
 

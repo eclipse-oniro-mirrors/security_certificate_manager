@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -34,7 +34,7 @@ const char *CRED_ABSTRACT_CLASS = "@ohos.security.certManager.CredentialAbstract
 const char *CREDENTIAL_CLASS = "@ohos.security.certManager.CredentialClass";
 const char *CERT_ABSTRACT_CLASS = "@ohos.security.certManager.CertAbstractClass";
 const char *CERT_INFO_CLASS = "@ohos.security.certManager.CertInfoClass";
-const char *UINT8_ARRAY_CLASS = "std.core.Uint8Array";
+const char *UINT8_ARRAY_CLASS = "escompat.Uint8Array";
 const char *KEY_PURPOSE_ENUM = "@ohos.security.certManager.certificateManager.CmKeyPurpose";
 const char *KEY_PADDING_ENUM = "@ohos.security.certManager.certificateManager.CmKeyPadding";
 const char *KEY_DIGEST_ENUM = "@ohos.security.certManager.certificateManager.CmKeyDigest";
@@ -76,7 +76,7 @@ bool IsUndefined(ani_env *env, ani_object object)
         CM_LOG_E("check ref is undefined failed.");
         return true;
     }
-    return (bool)isUndefined;
+    return static_cast<bool>(isUndefined);
 }
 
 int32_t ParseUint8Array(ani_env *env, ani_arraybuffer uint8Array, CmBlob &outBlob)
@@ -98,7 +98,29 @@ int32_t ParseUint8Array(ani_env *env, ani_arraybuffer uint8Array, CmBlob &outBlo
         CM_LOG_E("get ani uint8Array buffer failed, ret = %d", static_cast<int32_t>(ret));
         return CMR_ERROR_INVALID_ARGUMENT;
     }
-    outBlob.data = static_cast<uint8_t *>(resultData);
+
+    if (resultSize > CM_MAX_DATA_LEN) {
+        CM_LOG_E("uint8Array size too large, size = %u", static_cast<unsigned long>(resultSize));
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    if (resultData == nullptr && resultSize > 0) {
+        CM_LOG_E("uint8Array data is null with non-zero size");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    uint8_t *copyData = static_cast<uint8_t *>(CmMalloc(resultSize));
+    if (copyData == nullptr) {
+        CM_LOG_E("memory operation failed.");
+        return CMR_ERROR_MALLOC_FAIL;
+    }
+    if (resultSize > 0) {
+        if (memcpy_s(copyData, resultSize, resultData, resultSize) != EOK) {
+            CM_LOG_E("uint8Array buffer memcpy failed.");
+            CmFree(copyData);
+            return CMR_ERROR_INVALID_ARGUMENT;
+        }
+    }
+    outBlob.data = copyData;
     outBlob.size = resultSize;
     return CM_SUCCESS;
 }
@@ -121,6 +143,7 @@ int32_t ParseString(ani_env *env, ani_string ani_str, CmBlob &outBlob)
         CM_LOG_E("memory operation failed.");
         return CMR_ERROR_MALLOC_FAIL;
     }
+    (void)memset_s(strData, strSize + 1, 0, strSize + 1);
 
     ani_size bytes_written = 0;
     ret = env->String_GetUTF8(ani_str, strData, strSize + 1, &bytes_written);
@@ -135,8 +158,69 @@ int32_t ParseString(ani_env *env, ani_string ani_str, CmBlob &outBlob)
     return CM_SUCCESS;
 }
 
+int32_t ParseString(ani_env *env, ani_string aniStr, std::string &str)
+{
+    if (env == nullptr) {
+        return CMR_ERROR_NULL_POINTER;
+    }
+    CmBlob stringBlob = { 0 };
+    int32_t ret = ParseString(env, aniStr, stringBlob);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("parse string failed, ret: %d", ret);
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    if (stringBlob.size > 1) {
+        str.assign(reinterpret_cast<const char*>(stringBlob.data), stringBlob.size - 1);
+    }
+    CM_FREE_PTR(stringBlob.data);
+    return CM_SUCCESS;
+}
+
+int32_t ParseStringArray(ani_env *env, ani_object aniArray, std::vector<std::string> &strVector)
+{
+    if (env == nullptr) {
+        return CMR_ERROR_NULL_POINTER;
+    }
+    ani_int aniLength;
+    auto ret = env->Object_GetPropertyByName_Int(aniArray, "length", &aniLength);
+    if (ret != ANI_OK) {
+        CM_LOG_E("get array length failed, ret = %d", static_cast<int32_t>(ret));
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    int32_t arrayCount = static_cast<int32_t>(aniLength);
+    if (arrayCount == 0) {
+        CM_LOG_I("get array length is 0");
+        return CM_SUCCESS;
+    }
+    for (int i = 0; i < arrayCount; ++i) {
+        ani_ref elemRef;
+        ret = env->Object_CallMethodByName_Ref(aniArray, ETS_GET, "i:Y", &elemRef, i);
+        if (ret != ANI_OK) {
+            CM_LOG_E("get elem from arkTs array failed, index = %d, ret: %d", i, static_cast<int32_t>(ret));
+            return CMR_ERROR_INVALID_ARGUMENT;
+        }
+        ani_boolean isUndefined;
+        env->Reference_IsUndefined(elemRef, &isUndefined);
+        if (isUndefined) {
+            CM_LOG_E("element is undefine");
+            continue;
+        }
+        std::string stringValue = "";
+        int32_t retsult = ParseString(env, reinterpret_cast<ani_string>(elemRef), stringValue);
+        if (retsult != CM_SUCCESS) {
+            CM_LOG_E("parse string array failed, index = %d, ret: %d", i, retsult);
+            return CMR_ERROR_INVALID_ARGUMENT;
+        }
+        strVector.push_back(stringValue);
+    }
+    return CM_SUCCESS;
+}
+
 int32_t ParseIntArray(ani_env *env, ani_object ani_array, std::vector<int32_t> &outParam)
 {
+    if (env == nullptr) {
+        return CMR_ERROR_NULL_POINTER;
+    }
     ani_int aniLength;
     auto ret = env->Object_GetPropertyByName_Int(ani_array, "length", &aniLength);
     if (ret != ANI_OK) {
@@ -182,6 +266,10 @@ ani_string GenerateCharStr(ani_env *env, const char *strData, uint32_t length)
         CM_LOG_E("env is nullptr.");
         return nullptr;
     }
+    if (strData == nullptr) {
+        CM_LOG_E("strData is nullptr.");
+        return nullptr;
+    }
     ani_string aniString{};
     ani_status ret = env->String_NewUTF8(strData, length, &aniString);
     if (ret != ANI_OK) {
@@ -193,7 +281,21 @@ ani_string GenerateCharStr(ani_env *env, const char *strData, uint32_t length)
 
 ani_string GenerateString(ani_env *env, CmBlob &outBlob)
 {
-    return GenerateCharStr(env, (char *)outBlob.data, outBlob.size - 1);
+    if (outBlob.data == nullptr) {
+        CM_LOG_E("outBlob data is nullptr");
+        return nullptr;
+    }
+    if (outBlob.size == 0) {
+        return GenerateCharStr(env, reinterpret_cast<char *>(outBlob.data), 0);
+    }
+
+    size_t length = 0;
+    if (outBlob.size > 0 && outBlob.data[outBlob.size - 1] == '\0') {
+        length = outBlob.size - 1;
+    } else {
+        length = outBlob.size;
+    }
+    return GenerateCharStr(env, (char *)outBlob.data, length);
 }
 
 static ani_size MapCertificateTypeIndex(ani_size value)
@@ -515,8 +617,8 @@ int32_t GenerateCredentialObj(ani_env *env, ani_object &resultObjOut)
 
 int32_t GenerateUint8Array(ani_env *env, const CmBlob *data, ani_object &resultObjOut)
 {
-    if (env == nullptr || data == nullptr) {
-        CM_LOG_E("env is nullptr.");
+    if (env == nullptr || data == nullptr || data->data == nullptr) {
+        CM_LOG_E("check params has nullptr.");
         return CMR_ERROR_NULL_POINTER;
     }
     ani_class uint8ArrayClass;
@@ -555,11 +657,6 @@ int32_t GenerateUint8Array(ani_env *env, const CmBlob *data, ani_object &resultO
 
 static int32_t GetPurposeEnumValue(ani_env *env, ani_object aniSpec, uint32_t *value)
 {
-    ani_enum purposeEnum;
-    if (env->FindEnum(KEY_PURPOSE_ENUM, &purposeEnum) != ANI_OK) {
-        CM_LOG_E("find KEY_PURPOSE_ENUM failed.");
-        return CMR_ERROR_INVALID_ARGUMENT;
-    }
     ani_enum_item purpose;
     if (env->Object_GetPropertyByName_Ref(aniSpec, "purpose", (ani_ref *)&purpose) != ANI_OK) {
         CM_LOG_E("get purpose enumItem failed.");
@@ -574,11 +671,6 @@ static int32_t GetPurposeEnumValue(ani_env *env, ani_object aniSpec, uint32_t *v
 
 static int32_t GetPaddingEnumValue(ani_env *env, ani_object aniSpec, uint32_t *value)
 {
-    ani_enum paddingEnum;
-    if (env->FindEnum(KEY_PADDING_ENUM, &paddingEnum) != ANI_OK) {
-        CM_LOG_E("find KEY_PADDING_ENUM error. status.");
-        return CMR_ERROR_INVALID_ARGUMENT;
-    }
     ani_enum_item padding;
     if (env->Object_GetPropertyByName_Ref(aniSpec, "padding", (ani_ref *)&padding) != ANI_OK) {
         CM_LOG_E("get padding prop failed.");
@@ -605,11 +697,6 @@ static int32_t GetPaddingEnumValue(ani_env *env, ani_object aniSpec, uint32_t *v
 
 static int32_t GetDigestEnumValue(ani_env *env, ani_object aniSpec, uint32_t *value)
 {
-    ani_enum digestEnum;
-    if (env->FindEnum(KEY_DIGEST_ENUM, &digestEnum) != ANI_OK) {
-        CM_LOG_E("find KEY_DIGEST_ENUM error.");
-        return CMR_ERROR_INVALID_ARGUMENT;
-    }
     ani_enum_item digest;
     if (env->Object_GetPropertyByName_Ref(aniSpec, "digest", (ani_ref *)&digest) != ANI_OK) {
         CM_LOG_E("get digest prop failed.");
@@ -788,7 +875,7 @@ int32_t SetObjStringProperty(ani_env *env, ani_object obj, const std::map<std::s
         }
         status = env->Object_SetPropertyByName_Ref(obj, it->first.c_str(), strObj);
         if (status != ANI_OK) {
-            CM_LOG_E("set propterty %s failed。", it->first.c_str());
+            CM_LOG_E("set property %s failed.", it->first.c_str());
             return CMR_ERROR_INVALID_ARGUMENT;
         }
     }

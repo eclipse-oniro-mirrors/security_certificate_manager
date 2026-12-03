@@ -16,42 +16,21 @@
 #ifndef CM_NAPI_OPEN_DIALOG_H
 #define CM_NAPI_OPEN_DIALOG_H
 
+#include <memory>
+
 #include "ability_context.h"
 #include "napi/native_api.h"
 #include "napi/native_node_api.h"
 #include "napi_base_context.h"
 #include "napi_common_want.h"
 #include "ui_content.h"
+#include "securec.h"
+
+#include "cm_metrics.h"
 #include "cm_type.h"
+#include "cm_mem.h"
 
 namespace CMNapi {
-const std::string PARAM_UI_EXTENSION_TYPE = "ability.want.params.uiExtensionType";
-const std::string SYS_COMMON_UI = "sys/commonUI";
-const std::string CERT_MANAGER_BUNDLENAME = "com.ohos.certmanager";
-const std::string CERT_MANAGER_ABILITYNAME = "CertPickerUIExtAbility";
-const std::string CERT_MANAGER_PAGE_TYPE = "pageType";
-const std::string CERT_MANAGER_CERTSCOPE_TYPE = "certScope";
-const std::string CERT_MANAGER_CERTIFICATE_DATA = "cert";
-const std::string CERT_MANAGER_CALLER_BUNDLENAME = "bundleName";
-const std::string CERT_MANAGER_CALLER_UID = "appUid";
-const std::string CERT_MANAGER_CERT_URI = "certUri";
-const std::string CERT_MANAGER_OPERATION_TYPE = "operationType";
-const std::string CERT_MANAGER_SHOW_INSTALL_BUTTON = "showInstallButton";
-const std::string CERT_MANAGER_CERT_TYPES = "certTypes";
-const std::string CERT_MANAGER_CERT_PURPOSE = "certPurpose";
-const std::string CERT_MANAGER_CERT_TYPE = "certType";
-const std::string CERT_MANAGER_CERT_KEY_URI = "keyUri";
-
-
-constexpr int32_t PARAM0 = 0;
-constexpr int32_t PARAM1 = 1;
-constexpr int32_t PARAM2 = 2;
-constexpr int32_t PARAM3 = 3;
-constexpr int32_t PARAM_SIZE_ONE = 1;
-constexpr int32_t PARAM_SIZE_TWO = 2;
-constexpr int32_t PARAM_SIZE_THREE = 3;
-constexpr int32_t PARAM_SIZE_FOUR = 4;
-
 napi_value CMNapiOpenCertManagerDialog(napi_env env, napi_callback_info info);
 
 struct CommonAsyncContext {
@@ -64,20 +43,51 @@ struct CommonAsyncContext {
     std::string uri = "";
     int32_t opType = 0;
     uint32_t certificateType = 0;
+    std::shared_ptr<OHOS::Security::CertManager::CmMetricsReport> metricsReport = nullptr;
 };
 
 struct CmUIExtensionRequestContext : public CommonAsyncContext {
     explicit CmUIExtensionRequestContext(napi_env env) : CommonAsyncContext(env) {};
+    ~CmUIExtensionRequestContext() override
+    {
+        if (certUri != nullptr) {
+            CM_FREE_PTR(certUri->data);
+            CM_FREE_PTR(certUri);
+        }
+        if (keystorePwd != nullptr) {
+            /* keystore password is sensitive; scrub before free */
+            if (keystorePwd->data != nullptr && keystorePwd->size > 0) {
+                (void)memset_s(keystorePwd->data, keystorePwd->size, 0, keystorePwd->size);
+            }
+            CM_FREE_PTR(keystorePwd->data);
+            CM_FREE_PTR(keystorePwd);
+        }
+        if (authCustomData != nullptr) {
+            /* customData is caller-opaque data; scrub before free (spec R10) */
+            if (authCustomData->data != nullptr && authCustomData->size > 0) {
+                (void)memset_s(authCustomData->data, authCustomData->size, 0, authCustomData->size);
+            }
+            CM_FREE_PTR(authCustomData->data);
+            CM_FREE_PTR(authCustomData);
+        }
+    }
+
     std::shared_ptr<OHOS::AbilityRuntime::AbilityContext> context = nullptr;
     uint32_t pageType = 0;
     uint32_t certificateScope = 0;
-    int32_t appUid = -1;
+    uint32_t authTimeoutSec = 0; /* optional openUkeyAuthDialog timeout (seconds); 0 = server default */
+    CmBlob *authCustomData = nullptr; /* optional custom data, raw bytes <= 2048 (D19) */
     std::string certStr = "";
     std::string labelName = "";
     CmBlob *certUri = nullptr;
+    CmBlob *keystorePwd = nullptr; /* optional install dialog keystore password (<= KEYSTORE_PWD_MAX_LEN bytes),
+                                      carries the terminating NUL, empty string allowed, scrubbed on destruction */
     bool showInstallButton = false;
     std::vector<int32_t> certTypes;
     uint32_t certPurpose = 0;
+    std::vector<std::string> keyAlgIds;
+    std::vector<std::string> issuers;
+    std::string serverUrl = "";
 };
 }  // namespace CertManagerNapi
 #endif  // CM_NAPI_OPEN_DIALOG_H

@@ -22,6 +22,8 @@
 #include "cm_mem.h"
 #include "cm_ipc_client.h"
 #include "cm_type.h"
+#include "cm_type_free.h"
+#include "cm_ukey_ability_type.h"
 
 const char *HUKS_SYSCAP = "SystemCapability.Security.Huks.CryptoExtension";
 
@@ -40,6 +42,28 @@ CM_API_EXPORT int32_t CmGetCertList(uint32_t store, struct CertList *certificate
 
     int32_t ret = CmClientGetCertList(store, certificateList);
     CM_LOG_I("leave get certificate list, result = %d", ret);
+    return ret;
+}
+
+CM_API_EXPORT int32_t CmGetSystemTrustedCertList(enum CmCertAlgorithm certAlg,
+    struct CertList *certificateList, struct CmCertStoreInfo *certStoreInfo)
+{
+    CM_LOG_I("enter get system trusted cert list, certAlg = %d", certAlg);
+    if (certificateList == NULL || certStoreInfo == NULL) {
+        CM_LOG_E("invalid input arguments");
+        return CMR_ERROR_NULL_POINTER;
+    }
+    if (certificateList->certAbstract == NULL) {
+        CM_LOG_E("invalid certificateList");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    if (certAlg >= CM_CERT_ALG_BUTT) {
+        CM_LOG_E("invalid certAlg:%u", certAlg);
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    int32_t ret = CmClientGetSystemTrustedCertList(certAlg, certificateList, certStoreInfo);
+    CM_LOG_I("leave get system trusted cert list, result = %d", ret);
     return ret;
 }
 
@@ -460,7 +484,7 @@ static int32_t UnpackCertUriList(struct CertUriList *certUriList, uint8_t *inDat
         return CMR_ERROR_INVALID_ARGUMENT;
     }
     uint8_t *data = inData;
-    uint32_t certCount = (uint32_t)*data;
+    uint32_t certCount = *(uint32_t *)data;
     if (dataSize < (sizeof(uint32_t) + (certCount * MAX_LEN_URI))) {
         CM_LOG_E("buffer size too small");
         return CMR_ERROR_BUFFER_TOO_SMALL;
@@ -475,12 +499,12 @@ static int32_t UnpackCertUriList(struct CertUriList *certUriList, uint8_t *inDat
         return CMR_ERROR_MALLOC_FAIL;
     }
     (void)memset_s(uriList, uriListSize, 0, uriListSize);
-    certUriList->uriList = uriList;
 
     uint8_t *uriData = (uint8_t *)uriList + (sizeof(struct CmBlob) * certCount);
 
     if (memcpy_s(uriData, MAX_LEN_URI * certCount, data, MAX_LEN_URI * certCount) != EOK) {
         CM_LOG_E("memory copy failed");
+        CM_FREE_PTR(uriList);
         return CMR_ERROR_MEM_OPERATION_COPY;
     }
     for (uint32_t i = 0; i < certCount; ++i) {
@@ -488,6 +512,7 @@ static int32_t UnpackCertUriList(struct CertUriList *certUriList, uint8_t *inDat
         uriList[i].size = MAX_LEN_URI;
         uriData += MAX_LEN_URI;
     }
+    certUriList->uriList = uriList;
     return CM_SUCCESS;
 }
 
@@ -512,7 +537,7 @@ CM_API_EXPORT int32_t CmInstallUserTrustedP7BCert(const struct CmInstallCertInfo
         CM_FREE_PTR(outData);
         return ret;
     }
-    ret = UnpackCertUriList(certUriList, outData, outDataSize);
+    ret = UnpackCertUriList(certUriList, outData, certUriListBlob.size);
     CM_FREE_PTR(outData);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("unpack certUriList failed, ret = %d", ret);
@@ -600,7 +625,7 @@ CM_API_EXPORT int32_t CmCheckAppPermission(const struct CmBlob *keyUri, uint32_t
     enum CmPermissionState *hasPermission, struct CmBlob *huksAlias)
 {
     CM_LOG_D("enter check app permission");
-    if (keyUri == NULL) {
+    if (keyUri == NULL || hasPermission == NULL) {
         CM_LOG_E("CmCheckAppPermission params is invalid");
         return CMR_ERROR_NULL_POINTER;
     }
@@ -631,4 +656,136 @@ CM_API_EXPORT void CmFreeCredential(struct Credential *certificate)
     if (certificate->credData.data != NULL) {
         CM_FREE_BLOB(certificate->credData);
     }
+}
+
+CM_API_EXPORT int32_t CmImportUkeyCert(const struct CmBlob *keyUri, const struct CmBlob *cert,
+    const struct UkeyInfo *ukeyInfo)
+{
+    CM_LOG_D("enter import ukey cert");
+    if (keyUri == NULL || cert == NULL || ukeyInfo == NULL) {
+        CM_LOG_E("CmImportUkeyCert params is invalid");
+        return CMR_ERROR_NULL_POINTER;
+    }
+    bool isSupport = HasSystemCapability(HUKS_SYSCAP);
+    if (!isSupport) {
+        CM_LOG_E("the device is not support");
+        return CMR_ERROR_UKEY_DEVICE_SUPPORT;
+    }
+    int32_t ret = CmClientImportUkeyCert(keyUri, cert, ukeyInfo);
+    CM_LOG_I("leave import ukey cert, result = %d", ret);
+    return ret;
+}
+
+CM_API_EXPORT int32_t CmSetCertManagerConfig(const struct CertManagerConfig *config)
+{
+    if (config == NULL || config->configItems == NULL) {
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    return CmClientSetCertManagerConfig(config);
+}
+
+CM_API_EXPORT int32_t CmGetCertManagerConfig(const struct CmBlob *keysBlob, struct CertManagerConfig *config)
+{
+    CM_LOG_I("enter get cert manager config");
+    if (config == NULL) {
+        CM_LOG_E("invalid input arguments");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    int32_t ret = CmClientGetCertManagerConfig(keysBlob, config);
+    CM_LOG_I("leave get cert manager config, result = %d", ret);
+    return ret;
+}
+
+CM_API_EXPORT void CmFreeCertManagerConfig(struct CertManagerConfig *config)
+{
+    if (config == NULL) {
+        return;
+    }
+    CM_FREE_PTR(config->configItems);
+    config->count = 0;
+}
+
+CM_API_EXPORT int32_t CmOpenUkeyAuthDialog(const struct UkeyAuthRequest *ukeyAuthRequest,
+    CmUkeyAuthDialogResultCallback callback, void *userData)
+{
+    CM_LOG_I("enter open ukey auth dialog");
+    if (ukeyAuthRequest == NULL || callback == NULL ||
+        ukeyAuthRequest->keyUri.data == NULL || ukeyAuthRequest->keyUri.size == 0) {
+        CM_LOG_E("invalid input arguments");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    if (ukeyAuthRequest->customData.size > CM_UKEY_AUTH_CUSTOM_DATA_MAX_SIZE) {
+        CM_LOG_E("custom data too large: %u", ukeyAuthRequest->customData.size);
+        return CMR_DIALOG_ERROR_PARAMETER_VALIDATION_FAILED;
+    }
+
+    int32_t ret = CmClientOpenUkeyAuthDialog(ukeyAuthRequest, callback, userData);
+    CM_LOG_I("leave open ukey auth dialog, result = %d", ret);
+    return ret;
+}
+
+CM_API_EXPORT int32_t CmOpenUkeyAuthDialogForDriver(const struct UkeyAuthDialogInfo *dialogInfo,
+    const struct UkeyAuthRequest *ukeyAuthRequest, CmUkeyAuthDialogResultCallback callback,
+    void *userData)
+{
+    CM_LOG_I("enter open auth dialog for ukey driver");
+    if (dialogInfo == NULL || ukeyAuthRequest == NULL || callback == NULL ||
+        dialogInfo->abilityName.data == NULL || dialogInfo->abilityName.size == 0 ||
+        ukeyAuthRequest->keyUri.data == NULL || ukeyAuthRequest->keyUri.size == 0) {
+        CM_LOG_E("invalid input arguments");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    /* Defense in depth: intercept inner API callers that bypass NAPI validation (spec v4 D23) */
+    if (dialogInfo->abilityType != CM_UKEY_ABILITY_TYPE_UIEXTENSION) {
+        CM_LOG_E("invalid driver dialog ability type: %u", dialogInfo->abilityType);
+        return CMR_DIALOG_ERROR_PARAMETER_VALIDATION_FAILED;
+    }
+    if (ukeyAuthRequest->customData.size > CM_UKEY_AUTH_CUSTOM_DATA_MAX_SIZE) {
+        CM_LOG_E("custom data too large: %u", ukeyAuthRequest->customData.size);
+        return CMR_DIALOG_ERROR_PARAMETER_VALIDATION_FAILED;
+    }
+
+    int32_t ret = CmClientOpenUkeyAuthDialogForDriver(dialogInfo, ukeyAuthRequest, callback,
+        userData);
+    CM_LOG_I("leave open auth dialog for ukey driver, result = %d", ret);
+    return ret;
+}
+
+CM_API_EXPORT int32_t CmReportUkeyAuthResult(const struct CmBlob *requestId, int32_t resultCode)
+{
+    CM_LOG_I("enter report ukey auth result");
+    if (requestId == NULL || requestId->data == NULL || requestId->size == 0) {
+        CM_LOG_E("invalid input arguments");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    int32_t ret = CmClientReportUkeyAuthResult(requestId, resultCode);
+    CM_LOG_I("leave report ukey auth result, result = %d", ret);
+    return ret;
+}
+ 
+CM_API_EXPORT int32_t CmFindCertificate(const struct FindCertRequest *request,
+    struct FindCertResult *result)
+{
+    CM_LOG_I("enter find certificate");
+    if (request == NULL || result == NULL) {
+        CM_LOG_E("invalid input arguments");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+ 
+    int32_t ret = CmClientFindCertificate(request, result);
+    CM_LOG_I("leave find certificate, result = %d", ret);
+    return ret;
+}
+ 
+CM_API_EXPORT void CmFreeFindCertResult(struct FindCertResult *result)
+{
+    CM_LOG_I("enter free find cert result");
+    if (result == NULL) {
+        CM_LOG_E("result is null");
+        return;
+    }
+    CmFreeFindCertResultInner(result);
+    CM_LOG_I("leave free find cert result");
 }

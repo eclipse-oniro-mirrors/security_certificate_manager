@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -27,7 +27,6 @@
 #include "cm_ipc_service_serialization.h"
 
 #include "hks_api.h"
-#include "hks_type.h"
 #include "hks_param.h"
 
 #define UKEY_TYPE_INDEX    5
@@ -46,8 +45,7 @@ static int32_t ConvertHuksErrCode(int32_t huksErrCode)
     }
 }
 
-static int32_t ParseParamsToHuksParamSet(uint32_t certPurpose, struct HksParamSet **paramSetIn,
-    uint32_t paramsCount)
+static int32_t ParseParamsToHuksParamSet(uint32_t certPurpose, struct HksParamSet **paramSetIn)
 {
     struct HksParam params[] = {
         { .tag = HKS_TAG_PURPOSE, .uint32Param = certPurpose },
@@ -58,7 +56,7 @@ static int32_t ParseParamsToHuksParamSet(uint32_t certPurpose, struct HksParamSe
         CM_LOG_E("HksInitParamSet failed");
         return ret;
     }
-    ret = HksAddParams(*paramSetIn, params, paramsCount - 1);
+    ret = HksAddParams(*paramSetIn, params, sizeof(params) / sizeof(struct HksParam));
     if (ret != CM_SUCCESS) {
         CM_LOG_E("HksAddParams failed");
         return ret;
@@ -72,7 +70,7 @@ static int32_t ParseParamsToHuksParamSet(uint32_t certPurpose, struct HksParamSe
 }
 
 static int32_t BuildCmBlobToHuksParams(const struct CmBlob *cmParam, uint32_t certPurpose,
-    uint32_t paramsCount, struct HksBlob *hksParam, struct HksParamSet **paramSetIn)
+    struct HksBlob *hksParam, struct HksParamSet **paramSetIn)
 {
     CM_LOG_I("enter BuildCmBlobToHuksParams");
     if (cmParam == NULL) {
@@ -91,7 +89,7 @@ static int32_t BuildCmBlobToHuksParams(const struct CmBlob *cmParam, uint32_t ce
             return CMR_ERROR_MEM_OPERATION_COPY;
         }
     }
-    int32_t ret = ParseParamsToHuksParamSet(certPurpose, paramSetIn, paramsCount);
+    int32_t ret = ParseParamsToHuksParamSet(certPurpose, paramSetIn);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("ParseParamsToHuksParamSet failed, ret = %d", ret);
         return ret;
@@ -115,7 +113,7 @@ static int32_t GetCertAliasByCertInfo(const struct HksExtCertInfo *certInfo, str
     int32_t ret = CmGetAliasFromSubjectName(&certBlob, &certAlias);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("failed to get cert subject name, ret = %d", ret);
-        if (aliasLen > MAX_LEN_CERT_ALIAS) {
+        if (aliasLen >= MAX_LEN_CERT_ALIAS) {
             CM_LOG_W("aliasLen is longer than MAX_LEN_CERT_ALIAS");
             aliasLen = MAX_LEN_CERT_ALIAS - 1; // truncate copy
         }
@@ -255,7 +253,7 @@ static int32_t BuildCertSetToCmBlob(const struct HksExtCertInfoSet *certSet,
     return ret;
 }
 
-int32_t CmGetUkeyCertListByHksCertInfoSet(const struct CmBlob *ukeyProvider, uint32_t certPurpose, uint32_t paramsCount,
+int32_t CmGetUkeyCertListByHksCertInfoSet(const struct CmBlob *ukeyProvider, uint32_t certPurpose,
     struct CredentialDetailList *credentialDetailList)
 {
     if (ukeyProvider == NULL || credentialDetailList == NULL) {
@@ -267,7 +265,7 @@ int32_t CmGetUkeyCertListByHksCertInfoSet(const struct CmBlob *ukeyProvider, uin
     struct HksExtCertInfoSet certSet = { 0, NULL };
     int32_t ret = CM_SUCCESS;
     do {
-        ret = BuildCmBlobToHuksParams(ukeyProvider, certPurpose, paramsCount, &providerName, &paramSetIn);
+        ret = BuildCmBlobToHuksParams(ukeyProvider, certPurpose, &providerName, &paramSetIn);
         if (ret != CM_SUCCESS) {
             CM_LOG_E("BuildCmBlobToHuksParams failed, ret = %d", ret);
             break;
@@ -290,7 +288,7 @@ int32_t CmGetUkeyCertListByHksCertInfoSet(const struct CmBlob *ukeyProvider, uin
     return ret;
 }
 
-int32_t CmGetUkeyCertByHksCertInfoSet(const struct CmBlob *keyUri, uint32_t certPurpose, uint32_t paramsCount,
+int32_t CmGetUkeyCertByHksCertInfoSet(const struct CmBlob *keyUri, uint32_t certPurpose,
     struct CredentialDetailList *credentialDetailList)
 {
     if (keyUri == NULL || keyUri->data == NULL || credentialDetailList == NULL) {
@@ -302,7 +300,7 @@ int32_t CmGetUkeyCertByHksCertInfoSet(const struct CmBlob *keyUri, uint32_t cert
     struct HksExtCertInfoSet certSet = { 0, NULL };
     int32_t ret = CM_SUCCESS;
     do {
-        ret = BuildCmBlobToHuksParams(keyUri, certPurpose, paramsCount, &index, &paramSetIn);
+        ret = BuildCmBlobToHuksParams(keyUri, certPurpose, &index, &paramSetIn);
         if (ret != CM_SUCCESS) {
             CM_LOG_E("BuildCmBlobToHuksParams failed, ret = %d", ret);
             break;
@@ -323,4 +321,46 @@ int32_t CmGetUkeyCertByHksCertInfoSet(const struct CmBlob *keyUri, uint32_t cert
     HksFreeParamSet(&paramSetIn);
     CM_FREE_BLOB(index);
     return ret;
+}
+
+int32_t CmServiceImportUkeyCert(struct CmBlob *keyUri, struct CmBlob *cert, uint32_t certPurpose)
+{
+    CM_LOG_I("CmServiceImportUkeyCert enter");
+
+    if (keyUri == NULL || keyUri->size > MAX_LEN_URI || cert == NULL) {
+        CM_LOG_E("CmServiceImportUkeyCert params invalid");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    struct HksBlob resourceId = { keyUri->size, keyUri->data };
+    struct HksBlob index = { keyUri->size, keyUri->data };
+    struct HksBlob certData = { cert->size, cert->data };
+    struct HksExtCertInfo certInfo = { (int32_t)certPurpose, index, certData };
+
+    struct HksParamSet *paramSet = NULL;
+    int32_t ret = HksInitParamSet(&paramSet);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("HksInitParamSet failed");
+        return ret;
+    }
+    ret = HksBuildParamSet(&paramSet);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("HksBuildParamSet failed");
+        HksFreeParamSet(&paramSet);
+        return ret;
+    }
+
+    ret = HksImportCertificate(&resourceId, &certInfo, paramSet);
+    HksFreeParamSet(&paramSet);
+    if (ret == HUKS_ERR_CODE_ITEM_NOT_EXIST) {
+        CM_LOG_E("import ukey cert not found, ret = %d", ret);
+        return CMR_ERROR_NOT_FOUND;
+    }
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("import ukey cert failed, ret = %d", ret);
+        return CMR_ERROR_UKEY_GENERAL_ERROR;
+    }
+
+    CM_LOG_I("CmServiceImportUkeyCert success");
+    return CM_SUCCESS;
 }

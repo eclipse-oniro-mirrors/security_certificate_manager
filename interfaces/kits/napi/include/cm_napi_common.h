@@ -21,7 +21,10 @@
 #include "napi/native_api.h"
 #include "napi/native_node_api.h"
 
+#include "securec.h"
+
 #include "cm_mem.h"
+#include "cm_metrics.h"
 #include "cm_type.h"
 
 namespace CMNapi {
@@ -91,10 +94,12 @@ napi_value GenerateCredentialArray(napi_env env,
 
 napi_value GenerateCertInfo(napi_env env, const struct CertInfo *certInfo);
 napi_value GenerateAppCertInfo(napi_env env, const struct Credential *credential);
-void ThrowError(napi_env env, int32_t errorCode, std::string errMsg);
+void ThrowError(napi_env env, int32_t errorCode, std::string errMsg,
+    OHOS::Security::CertManager::CmMetricsReport *metricsReport = nullptr);
 // ukey
 void GenerateUkeyCertList(struct CredentialDetailList *certificateList);
-napi_value GenerateBusinessError(napi_env env, int32_t errorCode);
+napi_value GenerateBusinessError(napi_env env, int32_t errorCode,
+    OHOS::Security::CertManager::CmMetricsReport *metricsReport = nullptr);
 
 void DeleteNapiContext(napi_env env, napi_async_work &asyncWork, napi_ref &callback);
 
@@ -104,6 +109,8 @@ void GenerateCallback(napi_env env, napi_ref callback, napi_value *result, int32
 void GenerateNapiPromise(napi_env env, napi_ref callback, napi_deferred *deferred, napi_value *promise);
 napi_value GenerateUkeyCertInfo(napi_env env, const struct Credential *credential);
 bool CheckUkeyParamsType(napi_env env, napi_value* argv, size_t argc);
+
+void DeferredResolveUndefined(napi_env env, napi_deferred deferred);
 
 bool IsValidCertType(const uint32_t certType);
 bool IsValidCertScope(const uint32_t scope);
@@ -123,21 +130,7 @@ inline napi_value GetInt32(napi_env env, int32_t value)
     return result;
 }
 
-inline void FreeCmBlob(CmBlob *&blob)
-{
-    if (blob == nullptr) {
-        return;
-    }
-
-    if (blob->data != nullptr) {
-        CmFree(blob->data);
-        blob->data = nullptr;
-    }
-    blob->size = 0;
-
-    CmFree(blob);
-    blob = nullptr;
-}
+void FreeCmBlob(CmBlob *&blob);
 
 void FreeCmContext(CmContext *&context);
 
@@ -179,7 +172,6 @@ enum ErrorCode {
     INVALID_CERT_FORMAT = 17500003,
     MAX_CERT_COUNT_REACHED = 17500004,
     NO_AUTHORIZATION = 17500005,
-    ALIAS_LENGTH_REACHED_LIMIT = 17500006,
     DEVICE_ENTER_ADVSECMODE = 17500007,
     PASSWORD_IS_ERROR = 17500008,
     STORE_PATH_NOT_SUPPORTED = 17500009,

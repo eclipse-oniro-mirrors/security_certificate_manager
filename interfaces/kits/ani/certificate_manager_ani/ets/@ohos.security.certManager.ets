@@ -22,8 +22,6 @@ native function uninstallPrivateCertificateNative(keyUri: string): NativeResult<
 
 native function getAllAppPrivateCertificatesNative(): NativeResult<certificateManager.CMResult>;
 
-native function getAllAppPrivateCertificatesByUidNative(appUid: int): NativeResult<certificateManager.CMResult>;
-
 native function getPrivateCertificateNative(keyUri: string): NativeResult<certificateManager.CMResult>;
 
 native function initNative(authUri: string,
@@ -88,6 +86,16 @@ native function getUkeyCertificateNative(
   keyUri: string,
   certPurpose: certificateManager.CertificatePurpose
 ): NativeResult<certificateManager.CMResult>;
+
+native function importUkeyCertificateNative(
+  keyUri: string,
+  cert: Uint8Array,
+  ukeyInfo: certificateManager.UkeyInfo
+): NativeResult<void>;
+
+native function getCertManagerConfigNative(
+  keys: Array<string>
+): NativeResult<Array<certificateManager.ConfigItem>>;
 
 export class NativeResult<T> {
   code: int;
@@ -163,6 +171,7 @@ export namespace certificateManager {
     CM_ERROR_MAX_CERT_COUNT_REACHED = 17500004,
     CM_ERROR_NO_AUTHORIZATION = 17500005,
     CM_ERROR_DEVICE_ENTER_ADVSECMODE = 17500007,
+    CM_ERROR_PASSWORD_IS_ERR = 17500008,
     CM_ERROR_STORE_PATH_NOT_SUPPORTED = 17500009,
     CM_ERROR_ACCESS_UKEY_SERVICE_FAILED = 17500010,
     CM_ERROR_PARAMETER_VALIDATION_FAILED = 17500011
@@ -206,6 +215,11 @@ export namespace certificateManager {
 
   export interface UkeyInfo {
     certPurpose?: CertificatePurpose;
+  }
+
+  export interface ConfigItem {
+    name: string;
+    value: string;
   }
 
   export interface CMResult {
@@ -299,20 +313,21 @@ export namespace certificateManager {
 
   const MIN_DATA_LEN: double = 1;
   const MAX_DATA_LEN: double = 0x6400000;
+  const MAX_LEN_UKEY_CERT_IMPORT: double = 10240;
 
-  function checkBufferLen(buffer: Uint8Array, minLen: double, maxLen: double) {
+  function checkBufferLen(buffer: Uint8Array, minLen: double, maxLen: double): void {
     if (buffer.length < minLen || buffer.length > maxLen) {
       let error = new BusinessError();
-      error.code = 401;
+      error.code = CMErrorCode.CM_ERROR_INVALID_PARAMS;
       error.message = 'the input parameters is invalid.';
       throw error;
     }
   }
 
-  function checkStrLen(str: string, minLen: double, maxLen: double) {
+  function checkStrLen(str: string, minLen: double, maxLen: double): void {
     if (str.length < minLen || str.length > maxLen) {
       let error = new BusinessError();
-      error.code = 401;
+      error.code = CMErrorCode.CM_ERROR_INVALID_PARAMS;
       error.message = 'the input parameters is invalid.';
       throw error;
     }
@@ -391,10 +406,6 @@ export namespace certificateManager {
 
   export function getAllAppPrivateCertificates(): Promise<CMResult> {
     return createPromise<CMResult>(() => getAllAppPrivateCertificatesNative(), {});
-  }
-
-  export function getAllAppPrivateCertificatesByUid(appUid: int): Promise<CMResult> {
-    return createPromise<CMResult>(() => getAllAppPrivateCertificatesByUidNative(appUid), {});
   }
 
   export function getPrivateCertificate(keyUri: string, callback: AsyncCallback<CMResult>): void {
@@ -503,7 +514,7 @@ export namespace certificateManager {
     let certType: CertType = property.certType;
     if (certType === CertType.CA_CERT_USER && property.certScope === undefined) {
       let error = new BusinessError();
-      error.code = 401;
+      error.code = CMErrorCode.CM_ERROR_INVALID_PARAMS;
       error.message = 'the input parameters is invalid.';
       throw error;
     }
@@ -583,4 +594,52 @@ export namespace certificateManager {
       {}
     );
   }
+
+  export function importUkeyCertificate(
+    keyUri: string,
+    cert: Uint8Array,
+    ukeyInfo: UkeyInfo
+  ): Promise<void> {
+    let error = new BusinessError();
+    if (keyUri === undefined || cert === undefined || ukeyInfo === undefined) {
+      error.code = CMErrorCode.CM_ERROR_INVALID_PARAMS;
+      error.message = 'the input parameters is invalid.';
+      throw error;
+    }
+    if (keyUri.length === 0 || cert.length === 0 || cert.length > MAX_LEN_UKEY_CERT_IMPORT) {
+      error.code = CMErrorCode.CM_ERROR_PARAMETER_VALIDATION_FAILED;
+      error.message = 'the input parameters is invalid.';
+      throw error;
+    }
+    let certPurpose: CertificatePurpose = ukeyInfo.certPurpose?? CertificatePurpose.PURPOSE_DEFAULT;
+    switch (certPurpose) {
+      case CertificatePurpose.PURPOSE_DEFAULT:
+      case CertificatePurpose.PURPOSE_SIGN:
+      case CertificatePurpose.PURPOSE_ENCRYPT:
+        break;
+      default:
+        error.code = CMErrorCode.CM_ERROR_PARAMETER_VALIDATION_FAILED;
+        error.message = 'the input parameters is invalid.';
+        throw error;
+    }
+    ukeyInfo.certPurpose = certPurpose;
+    return createPromise<void>(
+      () => importUkeyCertificateNative(keyUri, cert, ukeyInfo),
+      undefined
+    );
+  }
+
+  export function getCertManagerConfig(keys: Array<string>): Promise<Array<certificateManager.ConfigItem>> {
+    if (keys === undefined) {
+      let error = new BusinessError();
+      error.code = CMErrorCode.CM_ERROR_INVALID_PARAMS;
+      error.message = 'the input parameters is invalid.';
+      throw error;
+    }
+    return createPromise<Array<certificateManager.ConfigItem>>(
+      () => getCertManagerConfigNative(keys),
+      []
+    );
+  }
+
 }

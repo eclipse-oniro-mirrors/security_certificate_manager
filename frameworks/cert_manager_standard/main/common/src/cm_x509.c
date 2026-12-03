@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -17,6 +17,7 @@
 
 #include <openssl/asn1.h>
 #include <openssl/bio.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
@@ -28,11 +29,14 @@
 #include "securec.h"
 
 #include "cm_log.h"
+#include "cm_mem.h"
 
 typedef X509_NAME *(FUNC)(const X509 *);
 typedef ASN1_TIME *(TIME_FUNC)(const X509 *);
 #define CONVERT(p) (((p)[0] - '0') * 10 + (p)[1] - '0')
 #define BASE_YEAR 1900
+#define CM_X509_HEX_CHARS_PER_BYTE 2
+#define CM_X509_HEX_BITS_PER_NIBBLE 4
 
 X509 *InitCertContext(const uint8_t *certBuf, uint32_t size)
 {
@@ -141,6 +145,11 @@ STACK_OF(X509) *InitCertStackContext(const uint8_t *certBuf, uint32_t size)
     BIO_free(bio);
     if (p7 == NULL) {
         CM_LOG_E("p7 is null");
+        return NULL;
+    }
+    if (OBJ_obj2nid(p7->type) != NID_pkcs7_signed) {
+        CM_LOG_E("p7 type is not signed");
+        PKCS7_free(p7);
         return NULL;
     }
     if (p7->d.sign == NULL) {
@@ -291,9 +300,13 @@ static int32_t GetX509FirstSubjectProp(const X509 *x509cert, struct CmBlob *disp
         return CMR_ERROR_INVALID_CERT_FORMAT;
     }
     X509_NAME_ENTRY *entry = X509_NAME_get_entry(name, 0);
+    if (entry == NULL) {
+        CM_LOG_E("X509_NAME_get_entry get entry faild");
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
     char *data = NULL;
     length = ASN1_STRING_to_UTF8((unsigned char **)&data, X509_NAME_ENTRY_get_data(entry));
-    if (length < 0) {
+    if (length < 0 || data == NULL) {
         return CMR_ERROR_INVALID_CERT_FORMAT;
     } else if ((uint32_t)length >= displayName->size) {
         OPENSSL_free(data);
@@ -333,6 +346,7 @@ static int32_t GetDisplayName(X509 *x509cert, const struct CmBlob *certAlias,
             return CMR_ERROR_MEM_OPERATION_COPY;
         }
         displayName->size = certAlias->size;
+        displayName->data[displayName->size - 1] = '\0';
     }
     return ret;
 }
@@ -375,6 +389,10 @@ int32_t GetX509SubjectNameLongFormat(const X509 *x509cert, char *outBuf, uint32_
     const char *subjectNameList[] = {CM_COMMON_NAME, CM_ORGANIZATION_UNIT_NAME, CM_ORGANIZATION_NAME};
     uint32_t sizeList = sizeof(subjectNameList) / sizeof(subjectNameList[0]);
     for (uint32_t j = 0; j < sizeList; ++j) {
+        if (offset >= outBufMaxSize) {
+            CM_LOG_E("offset exceeded outBufMaxSize");
+            break;
+        }
         char subjectName[NAME_MAX_SIZE] = {0};
         int32_t length = GetX509SubjectName(x509cert, subjectNameList[j], subjectName, NAME_MAX_SIZE);
         if (length < 0) {
@@ -399,6 +417,10 @@ int32_t GetX509IssueNameLongFormat(const X509 *x509cert, char *outBuf, uint32_t 
     const char *issueNameList[] = {CM_COMMON_NAME, CM_ORGANIZATION_UNIT_NAME, CM_ORGANIZATION_NAME};
     uint32_t sizeList = sizeof(issueNameList) / sizeof(issueNameList[0]);
     for (uint32_t j = 0; j < sizeList; ++j) {
+        if (offset >= outBufMaxSize) {
+            CM_LOG_E("offset exeeded outBufMaxSize");
+            return CMR_ERROR_BUFFER_TOO_SMALL;
+        }
         char issueName[NAME_MAX_SIZE] = {0};
         int32_t length = GetX509IssueName(x509cert, issueNameList[j], issueName, NAME_MAX_SIZE);
         if (length < 0) {
@@ -421,7 +443,8 @@ static struct tm *GetLocalTime(ASN1_TIME *asn1Time)
         return NULL;
     }
 
-    struct tm *gmTime = gmtime(&curLocalTimeSec);
+    struct tm gmTimeResult;
+    struct tm *gmTime = gmtime_r(&curLocalTimeSec, &gmTimeResult);
     if (gmTime == NULL) {
         CM_LOG_E("Failed to convert current local time to utc time");
         return NULL;
@@ -445,8 +468,19 @@ static struct tm *GetLocalTime(ASN1_TIME *asn1Time)
         CM_LOG_E("Failed to get utc time");
         return NULL;
     }
+
     time_t localTimeSec = utcTimeSec + curLocalTimeSec - curUtcTimeSec;
-    return localtime(&localTimeSec);
+    struct tm *localTimeResult = CmMalloc(sizeof(struct tm));
+    if (localTimeResult == NULL) {
+        CM_LOG_E("Failed to allocate memory for local time result");
+        return NULL;
+    }
+    struct tm *retLocalTime = localtime_r(&localTimeSec, localTimeResult);
+    if (retLocalTime == NULL) {
+        CM_LOG_E("Failed to get local time.");
+        CM_FREE_PTR(localTimeResult);
+    }
+    return retLocalTime;
 }
 
 static int32_t GetX509Time(TIME_FUNC fuc, const X509 *x509cert, struct DataTime *pDataTime)
@@ -476,6 +510,8 @@ static int32_t GetX509Time(TIME_FUNC fuc, const X509 *x509cert, struct DataTime 
     pDataTime->hour = (uint32_t)localTime->tm_hour;
     pDataTime->min = (uint32_t)localTime->tm_min;
     pDataTime->second = (uint32_t)localTime->tm_sec;
+
+    CM_FREE_PTR(localTime);
     return CM_SUCCESS;
 }
 
@@ -547,6 +583,80 @@ int32_t GetX509Fingerprint(const X509 *x509cert, char *outBuf, uint32_t outBufMa
         return  CMR_ERROR_MEM_OPERATION_PRINT;
     }
     return (int32_t)length;
+}
+
+/* SHA256 over the whole SubjectPublicKeyInfo DER: the pkHash
+ * contract of root_ca_cert_store and the force-check policy
+ * file. X509_pubkey_digest is deliberately NOT used: it hashes
+ * only the public key BIT STRING payload, not the SPKI. The
+ * i2d_X509_PUBKEY re-encoding preserves the certificate's own
+ * SPKI bytes for any key type (no EVP_PKEY roundtrip, so
+ * curves unknown to the running OpenSSL still digest). */
+static int32_t GetCertSpkiSha256Digest(const X509 *cert, uint8_t *md, unsigned int *mdLen)
+{
+    X509_PUBKEY *pubkey = X509_get_X509_PUBKEY(cert);
+    if (pubkey == NULL) {
+        CM_LOG_E("X509_get_X509_PUBKEY failed");
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+    unsigned char *spkiDer = NULL;
+    int spkiLen = i2d_X509_PUBKEY(pubkey, &spkiDer);
+    if (spkiLen <= 0 || spkiDer == NULL) {
+        CM_LOG_E("i2d_X509_PUBKEY failed");
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+    int digested = EVP_Digest(spkiDer, (size_t)spkiLen, md, mdLen, EVP_sha256(), NULL);
+    OPENSSL_free(spkiDer);
+    if (digested != 1 || *mdLen == 0) {
+        CM_LOG_E("digest spki failed");
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+    return CM_SUCCESS;
+}
+
+/* two uppercase hex chars per byte, NUL terminated */
+static void EncodeDigestToUppercaseHex(const uint8_t *md, uint32_t mdLen, char *outPkHashHex)
+{
+    static const char hexTbl[] = "0123456789ABCDEF";
+    for (uint32_t i = 0; i < mdLen; i++) {
+        outPkHashHex[CM_X509_HEX_CHARS_PER_BYTE * i] =
+            hexTbl[md[i] >> CM_X509_HEX_BITS_PER_NIBBLE]; /* high nibble */
+        outPkHashHex[CM_X509_HEX_CHARS_PER_BYTE * i + 1] = hexTbl[md[i] & 0x0F]; /* low nibble */
+    }
+    outPkHashHex[CM_X509_HEX_CHARS_PER_BYTE * mdLen] = '\0';
+}
+
+int32_t CmGetCertPubKeyHashHex(const struct CmBlob *certData, char *outPkHashHex,
+    uint32_t outPkHashHexLen)
+{
+    if (certData == NULL || certData->data == NULL || outPkHashHex == NULL) {
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    if (outPkHashHexLen < CM_PK_HASH_HEX_LEN + 1) {
+        CM_LOG_E("outPkHashHex buffer too small: %u bytes", outPkHashHexLen);
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    X509 *cert = InitCertContext(certData->data, certData->size);
+    if (cert == NULL) {
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
+
+    uint8_t md[EVP_MAX_MD_SIZE] = {0};
+    unsigned int mdLen = 0;
+    int32_t ret = GetCertSpkiSha256Digest(cert, md, &mdLen);
+    if (ret == CM_SUCCESS) {
+        /* the entry check already sized the buffer, this only guards a
+         * digest longer than SHA256 */
+        if ((CM_X509_HEX_CHARS_PER_BYTE * mdLen + 1) > CM_PK_HASH_HEX_LEN + 1) {
+            CM_LOG_E("unexpected pubkey digest length %u", mdLen);
+            ret = CMR_ERROR;
+        } else {
+            EncodeDigestToUppercaseHex(md, mdLen, outPkHashHex);
+        }
+    }
+    FreeCertContext(cert);
+    return ret;
 }
 
 void FreeCertContext(X509 *x509cert)

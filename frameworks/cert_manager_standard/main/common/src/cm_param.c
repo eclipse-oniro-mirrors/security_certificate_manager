@@ -136,6 +136,7 @@ int32_t CmBuildParamSet(struct CmParamSet **paramSet)
     int ret = CmCheckParamSet(*paramSet, (*paramSet)->paramSetSize);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("invalid build params!");
+        (*paramSet)->paramSetSize = CM_DEFAULT_PARAM_SET_SIZE;
         return ret;
     }
 
@@ -144,10 +145,11 @@ int32_t CmBuildParamSet(struct CmParamSet **paramSet)
 
 void CmFreeParamSet(struct CmParamSet **paramSet)
 {
-    if (paramSet == NULL) {
+    if (paramSet == NULL || *paramSet == NULL) {
         CM_LOG_E("invalid free paramset!");
         return;
     }
+    (void)memset_s(*paramSet, (*paramSet)->paramSetSize, 0, (*paramSet)->paramSetSize);
     CM_FREE_PTR(*paramSet);
 }
 

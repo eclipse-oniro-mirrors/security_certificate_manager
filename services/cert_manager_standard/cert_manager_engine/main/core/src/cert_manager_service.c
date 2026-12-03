@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -21,6 +21,8 @@
 #include <openssl/pem.h>
 #include <openssl/safestack.h>
 
+#include <pthread.h>
+
 #include "securec.h"
 
 #include "cert_manager.h"
@@ -37,6 +39,8 @@
 #include "cert_manager_uri.h"
 #include "cm_event_process.h"
 #include "cm_cert_property_rdb.h"
+#include "cm_config_rdb.h"
+#include "cm_root_ca_store_rdb.h"
 #include "cm_log.h"
 #include "cm_type.h"
 #include "cm_x509.h"
@@ -46,6 +50,14 @@
 #include "cert_manager_updateflag.h"
 #define MAX_PATH_LEN 256
 #define PERMISSION_GRANTED 1
+
+/* Serializes the whole user-cert install transaction (duplicate check ->
+ * count check -> file write -> rdb/backup update): IPC workers run
+ * concurrently, and without this lock two installs of the same subject can
+ * both pass FindDuplicateUserCert and CmCheckCertCount before either has
+ * written, producing duplicate entries and breaching the count limit. It is
+ * never taken while g_lock or g_authMgrLock is held (no nesting with them). */
+static pthread_mutex_t g_installUserCertLock = PTHREAD_MUTEX_INITIALIZER;
 
 static int32_t CheckPermission(bool needPriPermission, bool needCommonPermission)
 {
@@ -365,12 +377,20 @@ int32_t CmServiceAbort(const struct CmContext *context, const struct CmBlob *han
 
 static int32_t DeepCopyPath(const uint8_t *srcData, uint32_t srcLen, struct CmMutableBlob *dest)
 {
+    if (srcData == NULL) {
+        CM_LOG_E("srcData is NULL");
+        return CMR_ERROR_NULL_POINTER;
+    }
     uint8_t *data = (uint8_t *)CMMalloc(srcLen);
     if (data == NULL) {
         CM_LOG_E("malloc failed");
         return CMR_ERROR_MALLOC_FAIL;
     }
-    (void)memcpy_s(data, srcLen, srcData, srcLen);
+    if (memcpy_s(data, srcLen, srcData, srcLen) != EOK) {
+        CM_LOG_E("memcpy_s failed");
+        CM_FREE_PTR(data);
+        return CMR_ERROR_MEM_OPERATION_COPY;
+    }
 
     dest->data = data;
     dest->size = srcLen;
@@ -616,9 +636,22 @@ static int32_t CmServiceGetSysCertInfo(const struct CmContext *context, const st
             ret = CMR_ERROR_NOT_EXIST;
             break;
         }
-        *status = CERT_STATUS_ENABLED;
 
         struct CertFileInfo *cFileList = (struct CertFileInfo *)certFileList.data;
+        /* report the manual state from root_ca_cert_store; a uri without a
+         * row there counts as enabled */
+        uint32_t enable = 1;
+        ret = QueryRootCaEnable((char *)cFileList[matchIndex].fileName.data,
+            cFileList[matchIndex].fileName.size, &enable);
+        if (ret != CM_SUCCESS) {
+            /* fail open on the read path: detail queries keep working when
+             * root_ca_cert_store is broken — the cert reports as enabled
+             * (the set path stays hard-fail so state never silently changes) */
+            CM_LOG_E("Failed to get root ca enable, ret = %d", ret);
+            ret = CM_SUCCESS;
+        }
+        *status = (enable == 1) ? CERT_STATUS_ENABLED : CERT_STATUS_DISABLED;
+
         ret = CmStorageGetBuf((char *)cFileList[matchIndex].path.data,
         (char *)cFileList[matchIndex].fileName.data, certificateData); /* cert data */
         if (ret != CM_SUCCESS) {
@@ -701,6 +734,10 @@ int32_t CmServiceGetCertInfo(struct CmContext *context, const struct CmBlob *cer
 
 int32_t CmX509ToPEM(const X509 *x509, struct CmBlob *userCertPem)
 {
+    if (x509 == NULL || userCertPem == NULL) {
+        CM_LOG_E("check params failed");
+        return CMR_ERROR_OPENSSL_FAIL;
+    }
     int32_t ret = CM_SUCCESS;
     char *pemCert = NULL;
 
@@ -964,14 +1001,30 @@ static int32_t UpdateUserCert(const struct UpdateUserCertProperty *updateProp,
         updateProp->certFileInfo->path.size,
         updateProp->certFileInfo->path.data,
     };
+    struct CmContext certFileContext = { 0 };
+    const struct CmContext *rdbContext = propertyOri->context;
+    int32_t ret = CmConstructContextFromUri((const char *)updateProp->certUri->data, &certFileContext);
+    if (ret == CM_SUCCESS) {
+        rdbContext = &certFileContext;
+    } else {
+        CM_LOG_W("ConstructContextFromUri failed, ret: %d, fall back to caller context", ret);
+    }
+    struct CertPropertyOri updatePropertyOri = {
+        .context = rdbContext,
+        .uri = propertyOri->uri,
+        .alias = propertyOri->alias,
+        .subjectName = propertyOri->subjectName,
+        .store = propertyOri->store,
+        .level = propertyOri->level,
+    };
     struct AfterInstallCertProperty afterPersistProp = {
-        .propertyOri = propertyOri,
+        .propertyOri = &updatePropertyOri,
         .context = updateProp->context,
         .userCert = updateProp->userCert,
         .certUri = updateProp->certUri,
         .pathBlob = &pathBlob
     };
-    int32_t ret = AfterInstallUserCert(&afterPersistProp);
+    ret = AfterInstallUserCert(&afterPersistProp);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("Update rdb table and backup user cert config fail");
         return ret;
@@ -993,9 +1046,13 @@ int32_t CmInstallUserCert(const struct CmContext *context, const struct CmBlob *
     struct CmBlob displayName = { sizeof(displayBuf), displayBuf };
     struct CertName certName = { &displayName, &objectName, &subjectName };
 
+    /* The duplicate check and the write below must be one atomic step per
+     * caller: hold the install lock across the whole transaction. */
+    pthread_mutex_lock(&g_installUserCertLock);
     ret = GetUserCertNameAndPath(context, userCert, certAlias, &certName, &pathBlob);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("GetUserCertNameAndPath fail");
+        pthread_mutex_unlock(&g_installUserCertLock);
         return ret;
     }
     struct CertPropertyOri propertyOri = { context, certUri, &displayName, &subjectName,
@@ -1022,6 +1079,7 @@ int32_t CmInstallUserCert(const struct CmContext *context, const struct CmBlob *
     }
     // Must free certFileInfo at last.
     FreeCertFileInfo(&certFileInfo);
+    pthread_mutex_unlock(&g_installUserCertLock);
     return ret;
 }
 
@@ -1035,18 +1093,18 @@ int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmB
     }
 
     uint8_t *outData = certUri->data;
-    uint32_t uriListSize = 0;
+    int32_t uriListSize = 0;
 
     STACK_OF(X509) *certStack = InitCertStackContext(userCert->data, userCert->size);
     if (certStack == NULL) {
         CM_LOG_E("init certStack failed");
         return CMR_ERROR_INVALID_CERT_FORMAT;
     }
-    uriListSize = (uint32_t)sk_X509_num(certStack);
+    uriListSize = sk_X509_num(certStack);
     // check buffer size
     uint32_t capacity = (certUri->size - sizeof(uint32_t)) / MAX_LEN_URI;
-    if (uriListSize > capacity) {
-        CM_LOG_E("too many certs, uriListSize = %u, capacity = %u", uriListSize, capacity);
+    if (uriListSize < 0 || (uint32_t)uriListSize > capacity) {
+        CM_LOG_E("too many certs, uriListSize = %d, capacity = %u", uriListSize, capacity);
         sk_X509_pop_free(certStack, X509_free);
         return CMR_ERROR_MAX_CERT_COUNT_REACHED;
     }
@@ -1058,10 +1116,10 @@ int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmB
     }
 
     // set uriListSize
-    *((uint32_t *)outData) = uriListSize;
+    *((uint32_t *)outData) = (uint32_t)uriListSize;
     outData += sizeof(uint32_t);
 
-    for (uint32_t i = 0; i < uriListSize; ++i) {
+    for (uint32_t i = 0; i < (uint32_t)uriListSize; ++i) {
         struct CmBlob certPemData = { 0, NULL };
         X509 *cert = sk_X509_value(certStack, i);
         ret = CmX509ToPEM(cert, &certPemData);
@@ -1353,4 +1411,338 @@ int32_t CmServiceCheckAppPermission(const struct CmContext *context, const struc
     CM_FREE_PTR(commonUri.data);
     return ret;
 }
- 
+
+int32_t CmServiceSetCertManagerConfig(const struct CertManagerConfig *config)
+{
+    CM_LOG_I("enter CmServiceSetCertManagerConfig");
+    if (config == NULL || config->configItems == NULL) {
+        CM_LOG_E("invalid argument");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    int32_t ret = CmServiceSetCertManagerConfigCheck(config);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("CmServiceSetCertManagerConfigCheck fail, ret = %d", ret);
+        return ret;
+    }
+
+    for (uint32_t i = 0; i < config->count; i++) {
+        ret = InsertOrUpdateConfig(config->configItems[i].key, config->configItems[i].value);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("InsertOrUpdateConfig fail for key:%s, ret = %d", config->configItems[i].key, ret);
+            return ret;
+        }
+    }
+    CM_LOG_I("leave CmServiceSetCertManagerConfig, result = %d", ret);
+    return CM_SUCCESS;
+}
+
+static int32_t QuerySpecificConfigKeys(const struct CmBlob *keysBlob, struct CertManagerConfig *config)
+{
+    if (keysBlob == NULL || keysBlob->data == NULL || keysBlob->size == 0) {
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    if (keysBlob->data[keysBlob->size - 1] != '\0') {
+        CM_LOG_E("query config: keysBlob not null-terminated");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    uint32_t keyCount = 0;
+    uint32_t allocSize = sizeof(struct CmConfigItem) * MAX_COUNT_CONFIG_ITEM;
+    struct CmConfigItem *items = (struct CmConfigItem *)CMMalloc(allocSize);
+    if (items == NULL) {
+        CM_LOG_E("malloc failed");
+        return CMR_ERROR_MALLOC_FAIL;
+    }
+    (void)memset_s(items, allocSize, 0, allocSize);
+
+    uint32_t offset = 0;
+    int32_t ret = CM_SUCCESS;
+    while (offset < keysBlob->size && keyCount < MAX_COUNT_CONFIG_ITEM) {
+        const char *key = (const char *)(keysBlob->data + offset);
+        uint32_t keyLen = strnlen(key, keysBlob->size - offset);
+        if (keyLen == 0 || keyLen >= MAX_LEN_CONFIG_KEY) {
+            break;
+        }
+        ret = QueryConfigByKey(key, items[keyCount].value, MAX_LEN_CONFIG_VALUE);
+        if (ret == CM_SUCCESS) {
+            if (memcpy_s(items[keyCount].key, MAX_LEN_CONFIG_KEY, key, keyLen + 1) != EOK) {
+                CM_LOG_E("memcpy_s key failed");
+                CM_FREE_PTR(items);
+                return CMR_ERROR_MEM_OPERATION_COPY;
+            }
+            keyCount++;
+        } else if (ret == CMR_ERROR_NOT_FOUND) {
+            /* key not found in db, skip */
+            CM_LOG_D("config key not found, skip");
+        } else {
+            CM_LOG_E("QueryConfigByKey fail, ret = %d", ret);
+            CM_FREE_PTR(items);
+            return ret;
+        }
+        offset += keyLen + 1;
+    }
+
+    if (keyCount == 0) {
+        CM_FREE_PTR(items);
+    }
+    config->count = keyCount;
+    config->configItems = items;
+    return CM_SUCCESS;
+}
+
+int32_t CmServiceGetCertManagerConfig(const struct CmBlob *keysBlob, struct CertManagerConfig *config)
+{
+    CM_LOG_I("enter CmServiceGetCertManagerConfig");
+    if (config == NULL) {
+        CM_LOG_E("invalid argument");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    int32_t ret = CmServiceGetCertManagerConfigCheck(keysBlob);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("CmServiceGetCertManagerConfigCheck fail, ret = %d", ret);
+        return ret;
+    }
+
+    /* if keysBlob is null or empty, query all config items */
+    if (keysBlob == NULL || keysBlob->data == NULL || keysBlob->size == 0) {
+        ret = QueryAllConfig(config);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("QueryAllConfig fail, ret = %d", ret);
+        }
+        CM_LOG_I("leave CmServiceGetCertManagerConfig, result = %d", ret);
+        return ret;
+    }
+
+    /* keys not empty, validate each key */
+    ret = CmServiceGetCertManagerConfigCheckKeys(keysBlob);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("CmServiceGetCertManagerConfigCheckKeys fail, ret = %d", ret);
+        return ret;
+    }
+
+    /* query specific keys */
+    ret = QuerySpecificConfigKeys(keysBlob, config);
+    CM_LOG_I("leave CmServiceGetCertManagerConfig, count = %u", config->count);
+    return ret;
+}
+
+static int32_t GetFindCertScopeFromUserId(int32_t userId, enum CmFindCertScope *scope)
+{
+    if (userId == 0) {
+        *scope = CM_FIND_CERT_SCOPE_GLOBAL;
+    } else {
+        *scope = CM_FIND_CERT_SCOPE_CURRENT_USER;
+    }
+    return CM_SUCCESS;
+}
+
+static int32_t GetCertDataAndStatus(const struct CertProperty *prop,
+    struct FindCertInfo *info)
+{
+    /* construct file path: USER_CA_STORE/userId/uid/uri */
+    char uidPath[CERT_MAX_PATH_LEN] = { 0 };
+    if (snprintf_s(uidPath, CERT_MAX_PATH_LEN, CERT_MAX_PATH_LEN - 1,
+        "%s%d/%d", USER_CA_STORE, prop->userId, prop->uid) < 0) {
+        CM_LOG_E("construct uid path failed");
+        return CMR_ERROR_MEM_OPERATION_PRINT;
+    }
+
+    /* read cert file data */
+    struct CmBlob certData = { 0, NULL };
+    int32_t ret = CmStorageGetBuf(uidPath, prop->uri, &certData);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("Failed to get cert data for uri:%s", prop->uri);
+        return ret;
+    }
+
+    info->certData.data = certData.data;
+    info->certData.size = certData.size;
+
+    /* get cert status */
+    uint32_t status = CERT_STATUS_ENABLED;
+    ret = CmGetCertConfigStatus(prop->uri, &status);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("Failed to get cert status for uri:%s", prop->uri);
+        CM_FREE_BLOB(certData);
+        return ret;
+    }
+    info->state = status;
+
+    return CM_SUCCESS;
+}
+
+static void BuildFindCertUserIds(const struct CmContext *context,
+    const struct FindCertRequest *request, int32_t userIds[2], uint32_t *userIdCount)
+{
+    if (request->scope == CM_FIND_CERT_SCOPE_CURRENT_USER) {
+        userIds[0] = (int32_t)context->userId;
+        *userIdCount = 1;
+    } else if (request->scope == CM_FIND_CERT_SCOPE_GLOBAL) {
+        userIds[0] = 0; /* userId=0 means global */
+        *userIdCount = 1;
+    } else {
+        /* CM_FIND_CERT_SCOPE_CURRENT_AND_GLOBAL */
+        userIds[0] = (int32_t)context->userId;
+        userIds[1] = 0;
+        *userIdCount = 2;
+    }
+}
+
+static void BuildFindCertCondition(const struct CmContext *context,
+    const struct FindCertRequest *request, struct CmFindCertCondition *condition,
+    int32_t userIds[2])
+{
+    (void)memset_s(condition, sizeof(*condition), 0, sizeof(*condition));
+
+    /* certType: only UserCA ("c") is currently supported */
+    if (request->certTypesCount > 0) {
+        condition->certType = "c";
+    }
+
+    /* scope -> userId list */
+    uint32_t userIdCount = 0;
+    BuildFindCertUserIds(context, request, userIds, &userIdCount);
+    condition->userIds = userIds;
+    condition->userIdCount = userIdCount;
+
+    /* name filter */
+    if (request->name[0] != '\0') {
+        condition->name = request->name;
+    }
+
+    /* certId filter */
+    if (request->certId[0] != '\0') {
+        condition->certId = request->certId;
+    }
+}
+
+static int32_t FillFindCertInfo(const struct CertProperty *prop, struct FindCertInfo *info)
+{
+    if (memcpy_s(info->uri, MAX_LEN_URI, prop->uri, MAX_LEN_URI) != EOK) {
+        CM_LOG_E("memcpy_s uri failed");
+        return CMR_ERROR_MEM_OPERATION_COPY;
+    }
+    if (memcpy_s(info->alias, MAX_LEN_CERT_ALIAS, prop->alias, MAX_LEN_CERT_ALIAS) != EOK) {
+        CM_LOG_E("memcpy_s alias failed");
+        return CMR_ERROR_MEM_OPERATION_COPY;
+    }
+    if (memcpy_s(info->subjectName, MAX_LEN_SUBJECT_NAME,
+        prop->subjectName, MAX_LEN_SUBJECT_NAME) != EOK) {
+        CM_LOG_E("memcpy_s subjectName failed");
+        return CMR_ERROR_MEM_OPERATION_COPY;
+    }
+
+    /* map certType to type field */
+    info->type = CM_FIND_CERT_TYPE_USER_CA;
+
+    /* map userId to scope */
+    (void)GetFindCertScopeFromUserId(prop->userId, &info->scope);
+
+    /* get cert data and status */
+    int32_t ret = GetCertDataAndStatus(prop, info);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("GetCertDataAndStatus failed for uri:%s, skip", prop->uri);
+        return ret;
+    }
+    return CM_SUCCESS;
+}
+
+static int32_t BuildFindCertResults(const struct CertProperty *propResults, uint32_t resultCount,
+    struct FindCertInfo **outCertInfos, uint32_t *outValidCount)
+{
+    uint32_t allocSize = sizeof(struct FindCertInfo) * resultCount;
+    struct FindCertInfo *certInfos = (struct FindCertInfo *)CMMalloc(allocSize);
+    if (certInfos == NULL) {
+        CM_LOG_E("malloc failed");
+        return CMR_ERROR_MALLOC_FAIL;
+    }
+    (void)memset_s(certInfos, allocSize, 0, allocSize);
+
+    uint32_t validCount = 0;
+    int32_t ret = CM_SUCCESS;
+    for (uint32_t i = 0; i < resultCount; i++) {
+        int32_t fillRet = FillFindCertInfo(&propResults[i], &certInfos[validCount]);
+        if (fillRet == CMR_ERROR_MEM_OPERATION_COPY) {
+            ret = fillRet;
+            break;
+        }
+        if (fillRet != CM_SUCCESS) {
+            /* GetCertDataAndStatus failed, skip this entry */
+            continue;
+        }
+        validCount++;
+    }
+
+    if (ret != CM_SUCCESS) {
+        /* free already-allocated certData on error path */
+        for (uint32_t j = 0; j < validCount; j++) {
+            CM_FREE_BLOB(certInfos[j].certData);
+        }
+        CM_FREE_PTR(certInfos);
+        return ret;
+    }
+
+    if (validCount == 0 && resultCount > 0) {
+        CM_FREE_PTR(certInfos);
+    }
+    *outCertInfos = certInfos;
+    *outValidCount = validCount;
+    return CM_SUCCESS;
+}
+
+int32_t CmServiceFindCertificate(const struct CmContext *context,
+    const struct FindCertRequest *request, struct FindCertResult *result)
+{
+    CM_LOG_I("enter CmServiceFindCertificate");
+    if (context == NULL || request == NULL || result == NULL) {
+        CM_LOG_E("invalid argument");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    int32_t ret = CmServiceFindCertCheck(context, request);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("CmServiceFindCertCheck fail, ret = %d", ret);
+        return ret;
+    }
+
+    /* build query condition */
+    struct CmFindCertCondition condition;
+    int32_t userIds[2] = {0};
+    BuildFindCertCondition(context, request, &condition, userIds);
+
+    /* query RDB */
+    struct CertProperty *propResults = NULL;
+    uint32_t propCount = 0;
+    ret = QueryCertPropertyByCondition(&condition, &propResults, &propCount);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("QueryCertPropertyByCondition fail, ret = %d", ret);
+        return ret;
+    }
+
+    if (propCount == 0) {
+        result->count = 0;
+        result->certInfos = NULL;
+        CM_LOG_I("leave CmServiceFindCertificate, no results");
+        return CM_SUCCESS;
+    }
+
+    uint32_t resultCount = propCount;
+    if (request->countLimit > 0 && propCount > request->countLimit) {
+        resultCount = request->countLimit;
+    }
+
+    uint32_t validCount = 0;
+    struct FindCertInfo *certInfos = NULL;
+    ret = BuildFindCertResults(propResults, resultCount, &certInfos, &validCount);
+    free(propResults);
+    if (ret != CM_SUCCESS) {
+        return ret;
+    }
+
+    result->count = validCount;
+    result->certInfos = certInfos;
+    CM_LOG_I("leave CmServiceFindCertificate, count = %u", validCount);
+    return CM_SUCCESS;
+}

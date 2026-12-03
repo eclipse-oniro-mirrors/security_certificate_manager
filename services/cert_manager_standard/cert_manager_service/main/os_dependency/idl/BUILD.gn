@@ -1,4 +1,4 @@
-# Copyright (C) 2022 Huawei Device Co., Ltd.
+# Copyright (C) 2022-2026 Huawei Device Co., Ltd.
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
@@ -23,6 +23,7 @@ ohos_static_library("libcm_service_idl_standard_static") {
   part_name = "certificate_manager"
   public_configs = [ ":cert_manager_config" ]
   branch_protector_ret = "pac_ret"
+  stack_protector_ret = true
   sanitize = {
     cfi = true
     cfi_cross_dso = true
@@ -34,22 +35,34 @@ ohos_static_library("libcm_service_idl_standard_static") {
   include_dirs = [ "${cert_manager_root_dir}/interfaces/innerkits/cert_manager_standard/main/include" ]
   defines = []
   sources = [
+    "cm_ipc/cm_cert_status_event.cpp",
+    "cm_ipc/cm_cert_status_event_publish.cpp",
     "cm_ipc/cm_ipc_service.c",
     "cm_ipc/cm_ipc_service_cert_pack.c",
     "cm_ipc/cm_response.cpp",
+    "cm_ipc/cm_ukey_auth_dialog_ipc_service.cpp",
   ]
   deps = [
     "${cert_manager_root_dir}/frameworks/cert_manager_standard/main/common:libcert_manager_common_standard_static",
+    "${cert_manager_root_dir}/frameworks/cert_manager_standard/main/common:libcert_manager_openssl_static",
     "${cert_manager_root_dir}/frameworks/cert_manager_standard/main/os_dependency:libcert_manager_ipc_client_static",
+    "${cert_manager_root_dir}/frameworks/cert_manager_standard/main/os_dependency:libcert_manager_thread_pool_static",
     "${cert_manager_root_dir}/services/cert_manager_standard/cert_manager_engine/main/core:cert_manager_engine_core_standard",
+    "${cert_manager_root_dir}/services/cert_manager_standard/cert_manager_engine/main/rdb:libcert_manager_rdb_static",
     "${cert_manager_root_dir}/services/cert_manager_standard/cert_manager_service/main/hisysevent_wrapper:libcert_manager_hisysevent_wrapper_static",
     "${cert_manager_root_dir}/services/cert_manager_standard/cert_manager_service/main/security_guard_report:libcert_manager_sg_report_static",
+    "../dialog:libcm_ukey_auth_dialog_static",
   ]
 
   external_deps = [
     "ability_base:want",
+    "ability_runtime:ability_connect_callback_stub",
+    "access_token:libaccesstoken_sdk",
     "c_utils:utils",
+    "common_event_service:cesfwk_innerkits",
+    "eventhandler:libeventhandler",
     "huks:libhukssdk",
+    "init:libbegetutil",
     "ipc:ipc_core",
     "openssl:libcrypto_shared",
     "os_account:os_account_innerkits",

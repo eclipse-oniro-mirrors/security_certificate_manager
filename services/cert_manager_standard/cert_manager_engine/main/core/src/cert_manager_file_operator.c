@@ -15,11 +15,13 @@
 
 #include "cert_manager_file_operator.h"
 
+#include <stdio.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <sys/stat.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "securec.h"
@@ -28,6 +30,7 @@
 #include "cert_manager_storage.h"
 #include "cert_manager_updateflag.h"
 #include "cm_log.h"
+#include "cm_revocation_cache.h"
 
 static int32_t GetFileName(const char *path, const char *fileName, char *fullFileName, uint32_t fullFileNameLen)
 {
@@ -89,7 +92,7 @@ static int32_t ValidatePath(const char *verifyPath, char *realPath)
         return CMR_ERROR_NULL_POINTER;
     }
 
-    if (strstr(verifyPath, "../") != NULL) {
+    if (strstr(verifyPath, "..") != NULL) {
         CM_LOG_E("The verify path is relative path: %s", verifyPath);
         return CMR_ERROR_INVALID_ARGUMENT;
     }
@@ -170,6 +173,103 @@ static uint64_t CreateFdsanOwnTag(void* addr)
     return tag;
 }
 
+/* Derive size and content from one single fd: a standalone stat() followed
+ * by a later open() leaves a window where a concurrent uninstaller unlinks
+ * the file in between, turning a confirmed-existing file into a spurious
+ * read failure. Keeping the fd open pins the inode for the whole read
+ * (POSIX unlink-while-open semantics). */
+static int32_t GetRegularFileSize(int32_t fd, uint32_t maxSize, off_t *fileSize)
+{
+    struct stat fileStat;
+    (void)memset_s(&fileStat, sizeof(fileStat), 0, sizeof(fileStat));
+    if (fstat(fd, &fileStat) != 0) {
+        CM_LOG_E("file fstat fail, errno = 0x%x", errno);
+        return CMR_ERROR_NOT_EXIST;
+    }
+    if (!S_ISREG(fileStat.st_mode)) {
+        CM_LOG_E("not a regular file");
+        return CMR_ERROR_NOT_EXIST;
+    }
+    if (fileStat.st_size == 0) {
+        CM_LOG_E("file is empty");
+        return CMR_ERROR_NOT_EXIST;
+    }
+    if ((fileStat.st_size < 0) || ((uint64_t)fileStat.st_size > (uint64_t)maxSize)) {
+        CM_LOG_E("file size[%lld] beyond max[%u]", (long long)fileStat.st_size, maxSize);
+        return CMR_ERROR_BUFFER_TOO_SMALL;
+    }
+    *fileSize = fileStat.st_size;
+    return CM_SUCCESS;
+}
+
+/* Read the whole content from an open fd. A concurrent truncation or a
+ * mid-stream error keeps whatever was already read, mirroring the
+ * offset-based CmFileRead semantics this helper replaces. */
+static void ReadFileContent(int32_t fd, uint8_t *buf, uint32_t fileSize, uint32_t *readOut)
+{
+    uint32_t total = 0;
+    while (total < fileSize) {
+        ssize_t nread = read(fd, buf + total, fileSize - total);
+        if (nread < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            CM_LOG_E("read file failed, errno = 0x%x", errno);
+            break;
+        }
+        if (nread == 0) { /* truncated concurrently: keep what was read */
+            break;
+        }
+        total += (uint32_t)nread;
+    }
+    *readOut = total;
+}
+
+static int32_t FileReadWhole(const char *fileName, uint32_t maxSize, uint8_t **data, uint32_t *readSize)
+{
+    char filePath[PATH_MAX + 1] = {0};
+    if (ValidatePath(fileName, filePath) != CMR_OK) {
+        return CMR_ERROR_NOT_EXIST;
+    }
+
+    int32_t fd = open(filePath, O_RDONLY);
+    if (fd < 0) {
+        CM_LOG_E("open file failed, errno = 0x%x", errno);
+        return CMR_ERROR_NOT_EXIST;
+    }
+    uint64_t tag = CreateFdsanOwnTag(&fd);
+    fdsan_exchange_owner_tag(fd, 0, tag);
+
+    off_t fileSize = 0;
+    int32_t ret = GetRegularFileSize(fd, maxSize, &fileSize);
+    if (ret != CM_SUCCESS) {
+        fdsan_close_with_tag(fd, tag);
+        return ret;
+    }
+
+    uint8_t *buf = (uint8_t *)CMMalloc((uint32_t)fileSize);
+    if (buf == NULL) {
+        CM_LOG_E("malloc file buffer failed");
+        fdsan_close_with_tag(fd, tag);
+        return CMR_ERROR_MALLOC_FAIL;
+    }
+    (void)memset_s(buf, (uint32_t)fileSize, 0, (uint32_t)fileSize);
+
+    uint32_t total = 0;
+    ReadFileContent(fd, buf, (uint32_t)fileSize, &total);
+    if (total == 0) {
+        CM_LOG_E("read file size 0 invalid");
+        CMFree(buf);
+        ret = CMR_ERROR_NOT_EXIST;
+    } else {
+        *data = buf;
+        *readSize = total;
+    }
+
+    fdsan_close_with_tag(fd, tag);
+    return ret;
+}
+
 static int32_t FileWrite(const char *fileName, uint32_t offset, const uint8_t *buf, uint32_t len, bool isWriteBakFile)
 {
     (void)offset;
@@ -177,7 +277,7 @@ static int32_t FileWrite(const char *fileName, uint32_t offset, const uint8_t *b
     if (memcpy_s(filePath, sizeof(filePath) - 1, fileName, strlen(fileName)) != EOK) {
         return CMR_ERROR_MEM_OPERATION_COPY;
     }
-    if (strstr(filePath, "../") != NULL) {
+    if (strstr(filePath, "..") != NULL) {
         CM_LOG_E("invalid filePath");
         return CMR_ERROR_NOT_EXIST;
     }
@@ -267,7 +367,7 @@ int32_t CmMakeDir(const char *path)
         return CMR_OK;
     }
 
-    if (strstr(path, "../") != NULL) {
+    if (strstr(path, "..") != NULL) {
         return CMR_ERROR_MAKE_DIR_FAIL;
     }
 
@@ -290,7 +390,7 @@ int32_t CmUserBakupMakeDir(const char *path, const mode_t *mode)
         return CMR_OK;
     }
 
-    if (strstr(path, "../") != NULL) {
+    if (strstr(path, "..") != NULL) {
         return CMR_ERROR_MAKE_DIR_FAIL;
     }
 
@@ -355,6 +455,26 @@ uint32_t CmFileRead(const char *path, const char *fileName, uint32_t offset, uin
     uint32_t size = FileRead(fullFileName, offset, buf, len);
     CM_FREE_PTR(fullFileName);
     return size;
+}
+
+int32_t CmFileReadWhole(const char *path, const char *fileName, uint32_t maxSize,
+    uint8_t **data, uint32_t *readSize)
+{
+    if ((fileName == NULL) || (data == NULL) || (readSize == NULL) || (maxSize == 0)) {
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    *data = NULL;
+    *readSize = 0;
+
+    char *fullFileName = NULL;
+    int32_t ret = GetFullFileName(path, fileName, &fullFileName);
+    if (ret != CMR_OK) {
+        return CMR_ERROR_NOT_EXIST;
+    }
+
+    ret = FileReadWhole(fullFileName, maxSize, data, readSize);
+    CM_FREE_PTR(fullFileName);
+    return ret;
 }
 
 int32_t CmFileWrite(const char *path, const char *fileName, uint32_t offset, const uint8_t *buf, uint32_t len)
@@ -427,8 +547,9 @@ static int32_t CmUidLayerGetFileNames(const char *filePath, struct CmBlob *credF
         return CMR_ERROR_MALLOC_FAIL;
     }
     (void)memset_s(credFilePaths[count].data, filePathLen + 1, 0, filePathLen + 1);
-    if (memcpy_s(credFilePaths[count].data, CM_MAX_FILE_NAME_LEN, filePath, filePathLen) != EOK) {
+    if (memcpy_s(credFilePaths[count].data, filePathLen + 1, filePath, filePathLen) != EOK) {
         /* credFilePaths memory free in top layer function */
+        CM_FREE_PTR(credFilePaths[count].data);
         return CMR_ERROR_BUFFER_TOO_SMALL;
     }
     credFilePaths[count].size = filePathLen + 1; /* include '\0' at end */
@@ -612,7 +733,10 @@ static int32_t DirRemove(const char *path)
             CM_LOG_E("Dir is not empty");
             return CMR_ERROR_INVALID_ARGUMENT;
         }
-        rmdir(filePath);
+        if (rmdir(filePath) != 0) {
+            CM_LOG_E("failed  to remove dir, errno = 0x%x", errno);
+            return CMR_ERROR_REMOVE_FILE_FAIL;
+        }
         return CMR_OK;
     }
     return CMR_ERROR_INVALID_ARGUMENT;
@@ -625,4 +749,179 @@ int32_t CmDirRemove(const char *path)
     }
 
     return DirRemove(path);
+}
+
+/* one metadata page is billed on top of the payload: the file system charges
+ * an inode page per file */
+#define REVOCATION_CACHE_BLOCK_ALIGN_BYTES 4096UL
+
+/* accounting size: the file size plus one 4 KiB metadata page, rounded up to
+ * the next 4 KiB block boundary — equivalent to the earlier wording of
+ * "round the file size to KiB, add 4 KiB, then align to 4 KiB" */
+static uint64_t AccountedSize(uint64_t fileSize)
+{
+    return ((fileSize + REVOCATION_CACHE_BLOCK_ALIGN_BYTES + (REVOCATION_CACHE_BLOCK_ALIGN_BYTES - 1)) /
+        REVOCATION_CACHE_BLOCK_ALIGN_BYTES) * REVOCATION_CACHE_BLOCK_ALIGN_BYTES;
+}
+
+/*
+ * Writes the payload to the tmp file through stdio and pushes it to disk.
+ * fileno() is used only to pin the file mode and to fsync: the mode must stay
+ * 0644 regardless of the umask, and crash consistency after the rename needs
+ * the data on disk, not just inside the stdio buffer.
+ */
+static int32_t WriteTmpFile(const char *tmpPath, const uint8_t *buf, uint32_t len, uint64_t *fileSizeOut)
+{
+    FILE *fp = fopen(tmpPath, "wb");
+    if (fp == NULL) {
+        CM_LOG_E("open tmp file failed, errno = 0x%x", errno);
+        return CMR_ERROR_OPEN_FILE_FAIL;
+    }
+    /* pin the mode regardless of the process umask: a cache file must never
+     * become group/world writable, or readers could be fed tampered data */
+    if (fchmod(fileno(fp), S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) != 0) {
+        CM_LOG_E("set tmp file mode failed, errno = 0x%x", errno);
+        (void)fclose(fp);
+        (void)unlink(tmpPath);
+        return CMR_ERROR_WRITE_FILE_FAIL;
+    }
+    int32_t ret = CMR_OK;
+    if (fwrite(buf, 1, len, fp) != (size_t)len) {
+        CM_LOG_E("write tmp file failed, errno = 0x%x", errno);
+        ret = CMR_ERROR_WRITE_FILE_FAIL;
+    }
+    if ((ret == CMR_OK) && (fflush(fp) != 0)) {
+        CM_LOG_E("flush tmp file failed, errno = 0x%x", errno);
+        ret = CMR_ERROR_WRITE_FILE_FAIL;
+    }
+    while (ret == CMR_OK) {
+        if (fsync(fileno(fp)) == 0) {
+            break;
+        }
+        if (errno != EINTR) {
+            CM_LOG_E("sync tmp file failed, errno = 0x%x", errno);
+            ret = CMR_ERROR_WRITE_FILE_FAIL;
+        }
+    }
+    /* size the tmp inode while it is still open: capacity is billed before
+     * the rename makes the entry visible, so a failed stat leaves the final
+     * path and any previous row untouched */
+    if (ret == CMR_OK) {
+        struct stat st = { 0 };
+        if (fstat(fileno(fp), &st) != 0 || !S_ISREG(st.st_mode)) {
+            CM_LOG_E("stat tmp file failed, errno = 0x%x", errno);
+            ret = CMR_ERROR_FILE_STAT;
+        } else {
+            *fileSizeOut = (uint64_t)st.st_size;
+        }
+    }
+    if ((fclose(fp) != 0) && (ret == CMR_OK)) {
+        CM_LOG_E("close tmp file failed, errno = 0x%x", errno);
+        ret = CMR_ERROR_WRITE_FILE_FAIL;
+    }
+    if (ret != CMR_OK) {
+        (void)unlink(tmpPath);
+    }
+    return ret;
+}
+
+static int32_t SyncParentDir(const char *fullPath)
+{
+    char dirPath[PATH_MAX] = {0};
+    if (strcpy_s(dirPath, sizeof(dirPath), fullPath) != EOK) {
+        return CMR_ERROR_BUFFER_TOO_SMALL;
+    }
+    char *slash = strrchr(dirPath, '/');
+    if (slash == NULL) {
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    *slash = '\0';
+    /* validate before open: only a directory inside the cache root may ever
+     * be opened, a symlinked or escaped path fails closed */
+    if (CmRevocationCacheCheckPathUnderRoot(REVOCATION_CACHE_DIR, dirPath) != CM_SUCCESS) {
+        return CMR_ERROR_NOT_EXIST;
+    }
+    int dirFd = open(dirPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd < 0) {
+        /* the entry itself is durable, the dir sync is advisory */
+        CM_LOG_W("open parent dir failed, errno = 0x%x", errno);
+        return CMR_OK;
+    }
+    uint64_t tag = CreateFdsanOwnTag(&dirFd);
+    fdsan_exchange_owner_tag(dirFd, 0, tag);
+    (void)fsync(dirFd);
+    fdsan_close_with_tag(dirFd, tag);
+    return CMR_OK;
+}
+
+/*
+ * The parent directory of the cache file must resolve inside the cache root;
+ * this also fails closed when the directory is missing or symlinked.
+ */
+static int32_t CheckParentDirUnderRoot(const char *fullPath)
+{
+    char parentDir[PATH_MAX] = {0};
+    if (strcpy_s(parentDir, sizeof(parentDir), fullPath) != EOK) {
+        return CMR_ERROR_BUFFER_TOO_SMALL;
+    }
+    char *lastSlash = strrchr(parentDir, '/');
+    if (lastSlash == NULL) {
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    *lastSlash = '\0';
+    if (CmRevocationCacheCheckPathUnderRoot(REVOCATION_CACHE_DIR, parentDir) != CM_SUCCESS) {
+        return CMR_ERROR_OPEN_FILE_FAIL;
+    }
+    return CMR_OK;
+}
+
+int32_t CmRevocationCacheWriteAtomic(const char *relPath, const uint8_t *buf, uint32_t len,
+    uint64_t *accountedSizeOut)
+{
+    if (relPath == NULL || buf == NULL || len == 0 || accountedSizeOut == NULL) {
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    /* validate before use: only the strict cache sub-path grammar is
+     * accepted, so the write can never escape the cache root */
+    if (CmRevocationCacheValidateRelPath(relPath) != CM_SUCCESS) {
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    char fullPath[PATH_MAX] = {0};
+    int32_t ret = snprintf_s(fullPath, sizeof(fullPath), sizeof(fullPath) - 1, "%s%s",
+        REVOCATION_CACHE_DIR, relPath);
+    if (ret < 0) {
+        return CMR_ERROR_BUFFER_TOO_SMALL;
+    }
+    ret = CheckParentDirUnderRoot(fullPath);
+    if (ret != CMR_OK) {
+        return ret;
+    }
+    char tmpPath[PATH_MAX] = {0};
+    ret = snprintf_s(tmpPath, sizeof(tmpPath), sizeof(tmpPath) - 1, "%s.tmp", fullPath);
+    if (ret < 0) {
+        return CMR_ERROR_BUFFER_TOO_SMALL;
+    }
+    /* a leftover tmp must never be followed: remove it so the write always
+     * starts from a fresh regular file (the save lock keeps this race-free) */
+    (void)unlink(tmpPath);
+    uint64_t fileSize = 0;
+    ret = WriteTmpFile(tmpPath, buf, len, &fileSize);
+    if (ret != CMR_OK) {
+        return ret;
+    }
+    if (rename(tmpPath, fullPath) != 0) {
+        CM_LOG_E("rename tmp file failed, errno = 0x%x", errno);
+        (void)unlink(tmpPath);
+        return CMR_ERROR_WRITE_FILE_FAIL;
+    }
+    /* fsync the parent directory so the rename survives a power loss; a
+     * validation failure here fails the save — for a fresh key the orphan
+     * cleanup reclaims the renamed file, on a re-save the old row still
+     * references it and the expiry cleanup does the reaping */
+    ret = SyncParentDir(fullPath);
+    if (ret != CMR_OK) {
+        return ret;
+    }
+    *accountedSizeOut = AccountedSize(fileSize);
+    return CMR_OK;
 }

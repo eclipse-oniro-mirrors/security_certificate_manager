@@ -14,10 +14,9 @@
  */
 
 #include "cm_request.h"
+#include "cm_request_dialog.h"
 
-#include <chrono>
 #include <string>
-#include <thread>
 
 #include "securec.h"
 
@@ -79,15 +78,15 @@ static int32_t CmReadRequestReply(MessageParcel &reply, struct CmBlob *outBlob)
         outBlob->size = outLen;
     }
 
+    if (outBlob->size < outLen) {
+        CM_LOG_E("outBlob size[%u] smaller than outLen[%zu]", outBlob->size, outLen);
+        return CMR_ERROR_BUFFER_TOO_SMALL;
+    }
+
     const uint8_t *outData = reply.ReadBuffer(outLen);
     if (outData == nullptr) {
         CM_LOG_E("outData is nullptr");
         return CMR_ERROR_NULL_POINTER;
-    }
-
-    if (outBlob->size < outLen) {
-        CM_LOG_E("outBlob size[%u] smaller than outLen[%u]", outBlob->size, outLen);
-        return CMR_ERROR_BUFFER_TOO_SMALL;
     }
 
     if (memcpy_s(outBlob->data, outBlob->size, outData, outLen) != EOK) {
@@ -121,7 +120,18 @@ int32_t SendRequest(enum CertManagerInterfaceCode type, const struct CmBlob *inB
         data.WriteUint32(outBlob->size);
     }
     data.WriteUint32(inBlob->size);
-    data.WriteBuffer(inBlob->data, static_cast<size_t>(inBlob->size));
+    // Write parcel data.
+    bool isWriteSuccess = true;
+    if (!data.WriteBuffer(inBlob->data, static_cast<size_t>(inBlob->size))) {
+        CM_LOG_E("WriteBuffer failed, size: %zu", inBlob->size);
+        // If WriteData failed, maybe buffer size large than 200kb, try again with WriteRawData.
+        isWriteSuccess = data.WriteRawData(inBlob->data, static_cast<size_t>(inBlob->size));
+    }
+
+    if (!isWriteSuccess) {
+        CM_LOG_E("WriteBuffer and WriteRawData both failed, size: %zu", inBlob->size);
+        return CMR_ERROR_IPC_WRITE_FAIL;
+    }
 
     int error = cmProxy->SendRequest(static_cast<uint32_t>(type), data, reply, option);
     if (error != 0) {
@@ -150,7 +160,18 @@ int32_t SendRequestParcel(enum CertManagerInterfaceCode type, const struct CmBlo
 
     inputData.WriteInterfaceToken(SA_KEYSTORE_SERVICE_DESCRIPTOR);
     inputData.WriteUint32(inBlob->size);
-    inputData.WriteBuffer(inBlob->data, static_cast<size_t>(inBlob->size));
+    // Write parcel data.
+    bool isWriteSuccess = true;
+    if (!inputData.WriteBuffer(inBlob->data, static_cast<size_t>(inBlob->size))) {
+        CM_LOG_E("WriteBuffer failed, size: %zu", inBlob->size);
+        // If WriteData failed, maybe buffer size large than 200kb, try again with WriteRawData.
+        isWriteSuccess = inputData.WriteRawData(inBlob->data, static_cast<size_t>(inBlob->size));
+    }
+
+    if (!isWriteSuccess) {
+        CM_LOG_E("WriteBuffer and WriteRawData both failed, size: %zu", inBlob->size);
+        return CMR_ERROR_IPC_WRITE_FAIL;
+    }
 
     int32_t ret = cmProxy->SendRequest(static_cast<uint32_t>(type), inputData, reply, option);
     if (ret != 0) {
@@ -164,4 +185,62 @@ int32_t SendRequestParcel(enum CertManagerInterfaceCode type, const struct CmBlo
     }
     CmDataParcelProcessor parcelProcessor(type);
     return parcelProcessor.ReadFromParcel(reply, data);
+}
+namespace {
+    int32_t SendDialogParcelOnce(enum CertManagerInterfaceCode type, const struct CmBlob *inBlob,
+        const sptr<IRemoteObject> &remoteObject, int32_t *replyCode)
+    {
+        sptr<IRemoteObject> cmProxy = CmLoadSystemAbility();
+        if (cmProxy == nullptr) {
+            cmProxy = CmLoadSystemAbility();
+        }
+        if (cmProxy == nullptr) {
+            CM_LOG_E("Certificate manager Proxy is null.");
+            return CMR_ERROR_NULL_POINTER;
+        }
+
+        MessageParcel data;
+        MessageParcel reply;
+        MessageOption option = MessageOption::TF_SYNC;
+
+        /* Layout: [token][uint32 size][remote object (optional)][buffer].
+         * The remote object is written BEFORE the buffer: Parcel::WriteBuffer
+         * pads its tail to 4 bytes while Parcel::ReadBuffer advances only
+         * length, so an object written after a non-aligned buffer would sit
+         * at an offset the peer never reads (observed as a null callback on
+         * the SA side). A leading uint32 + binder object are naturally
+         * aligned; the trailing buffer's padding is harmless. */
+        data.WriteInterfaceToken(SA_KEYSTORE_SERVICE_DESCRIPTOR);
+        data.WriteUint32(inBlob->size);
+        if (remoteObject != nullptr && !data.WriteRemoteObject(remoteObject)) {
+            CM_LOG_E("WriteRemoteObject failed");
+            return CMR_ERROR_IPC_WRITE_FAIL;
+        }
+        bool isWriteSuccess = data.WriteBuffer(inBlob->data, static_cast<size_t>(inBlob->size));
+        if (!isWriteSuccess) {
+            isWriteSuccess = data.WriteRawData(inBlob->data, static_cast<size_t>(inBlob->size));
+        }
+        if (!isWriteSuccess) {
+            CM_LOG_E("WriteBuffer and WriteRawData both failed, size: %zu", inBlob->size);
+            return CMR_ERROR_IPC_WRITE_FAIL;
+        }
+
+        int32_t error = cmProxy->SendRequest(static_cast<uint32_t>(type), data, reply, option);
+        if (error != 0) {
+            return error;
+        }
+        *replyCode = reply.ReadInt32();
+        return CM_SUCCESS;
+    }
+}
+
+namespace OHOS {
+int32_t SendRequestWithRemote(enum CertManagerInterfaceCode type, const struct CmBlob *inBlob,
+    const sptr<IRemoteObject> &remoteObject, int32_t *replyCode)
+{
+    if (inBlob == nullptr || replyCode == nullptr) {
+        return CMR_ERROR_NULL_POINTER;
+    }
+    return SendDialogParcelOnce(type, inBlob, remoteObject, replyCode);
+}
 }

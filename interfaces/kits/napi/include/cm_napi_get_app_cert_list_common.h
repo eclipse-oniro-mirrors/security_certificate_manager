@@ -16,9 +16,11 @@
 #ifndef CM_NAPI_GET_APP_CERTIFICATE_LIST_COMMON_H
 #define CM_NAPI_GET_APP_CERTIFICATE_LIST_COMMON_H
 
+#include <memory>
+
 #include "napi/native_api.h"
 #include "napi/native_node_api.h"
-#include "napi/native_node_api.h"
+#include "cm_metrics.h"
 
 struct GetAppCertListAsyncContextT {
     napi_async_work asyncWork = nullptr;
@@ -28,6 +30,7 @@ struct GetAppCertListAsyncContextT {
     int32_t result = 0;
     uint32_t store = 0;
     struct CredentialList *credentialList = nullptr;
+    std::shared_ptr<OHOS::Security::CertManager::CmMetricsReport> metricsReport = nullptr;
 };
 using GetAppCertListAsyncContext = GetAppCertListAsyncContextT *;
 
@@ -41,9 +44,9 @@ napi_value GetAppCertListParseParams(
 
 napi_value GetAppCertListWriteResult(napi_env env, GetAppCertListAsyncContext context);
 
-napi_value GetAppCertListAsyncWork(napi_env env, GetAppCertListAsyncContext asyncContext);
+napi_value GetAppCertListAsyncWork(napi_env env, GetAppCertListAsyncContext &asyncContext);
 
-napi_value GetCallingAppCertListAsyncWork(napi_env env, GetAppCertListAsyncContext asyncContext);
+napi_value GetCallingAppCertListAsyncWork(napi_env env, GetAppCertListAsyncContext &asyncContext);
 
 napi_value CMNapiGetAppCertListCommon(napi_env env, napi_callback_info info, uint32_t store);
 

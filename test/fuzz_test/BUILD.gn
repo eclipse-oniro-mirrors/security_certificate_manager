@@ -1,4 +1,4 @@
-# Copyright (c) 2025 Huawei Device Co., Ltd.
+# Copyright (c) 2025-2026 Huawei Device Co., Ltd.
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
@@ -27,6 +27,12 @@ group("fuzztest") {
       "./cmgetcertinfo_fuzzer:fuzztest",
       "./cmgetcertlist_fuzzer:fuzztest",
       "./cmgetukeycertlist_fuzzer:fuzztest",
+      "./cmimportukeycert_fuzzer:fuzztest",
+      "./cmopenukeyauthdialog_fuzzer:fuzztest",
+      "./cmopenauthdialogforukeyprovider_fuzzer:fuzztest",
+      "./cmreportukeyauthresult_fuzzer:fuzztest",
+      "./cmukeyauthdialogmanager_fuzzer:fuzztest",
+      "./cmsystemdialogconnection_fuzzer:fuzztest",
       "./cmgetusercacertlist_fuzzer:fuzztest",
       "./cmgetusercertinfo_fuzzer:fuzztest",
       "./cmgetusercertlist_fuzzer:fuzztest",
@@ -63,6 +69,7 @@ group("fuzztest") {
       "./cmipcservicegetcertificatelist_fuzzer:fuzztest",
       "./cmipcservicegetusercertinfo_fuzzer:fuzztest",
       "./cmipcservicegetusercertlist_fuzzer:fuzztest",
+      "./cmipcservicefindcertificate_fuzzer:fuzztest",
       "./cmipcservicegrantappcertificate_fuzzer:fuzztest",
       "./cmipcserviceinit_fuzzer:fuzztest",
       "./cmipcserviceinstallappcert_fuzzer:fuzztest",
@@ -71,6 +78,8 @@ group("fuzztest") {
       "./cmipcserviceremovegrantedapp_fuzzer:fuzztest",
       "./cmipcservicesetcertstatus_fuzzer:fuzztest",
       "./cmipcservicesetusercertstatus_fuzzer:fuzztest",
+      "./cmipcservicegetcertmanagerconfig_fuzzer:fuzztest",
+      "./cmipcservicesetcertmanagerconfig_fuzzer:fuzztest",
       "./cmipcserviceuninstallallappcert_fuzzer:fuzztest",
       "./cmipcserviceuninstallallusercert_fuzzer:fuzztest",
       "./cmipcserviceuninstallappcert_fuzzer:fuzztest",
@@ -124,7 +133,6 @@ group("fuzztest") {
       "./cmgetnameencode_fuzzer:fuzztest",
       "./cmgetrandom_fuzzer:fuzztest",
       "./cmparsepkcs12cert_fuzzer:fuzztest",
-      "./cmonstop_fuzzer:fuzztest",
       "./cmx509_fuzzer:fuzztest",
       "./cmpfx_fuzzer:fuzztest",
       "./cmcertmanager_fuzzer:fuzztest",
@@ -136,7 +144,19 @@ group("fuzztest") {
       "./cmcertcommon_fuzzer:fuzztest",
       "./cmcertmanagerquery_fuzzer:fuzztest",
       "./cmcertmanagerapi_fuzzer:fuzztest",
+      "./cmcloudzip_fuzzer:fuzztest",
+      "./cmrevocationcache_fuzzer:fuzztest",
+      "./cmquerycertproperty_fuzzer:fuzztest",
+      "./cmconfigrdb_fuzzer:fuzztest",
+      "./cmrevocationcacherdb_fuzzer:fuzztest",
+      "./cmrevocationcacherdbquery_fuzzer:fuzztest",
+      "./cmrdbdatamanager_fuzzer:fuzztest",
+      "./cmrdbopencallback_fuzzer:fuzztest",
       "./serviceparallelize_fuzzer:fuzztest",
+      "./cmconfigcheck_fuzzer:fuzztest",
+      "./cmfindcert_fuzzer:fuzztest",
+      "./cmservicerevocationcache_fuzzer:fuzztest",
+      "./cmipcclient_fuzzer:fuzztest",
     ]
   }
 }

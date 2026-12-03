@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -23,7 +23,8 @@
 
 namespace OHOS::Security::CertManager::Ani {
 CmInstallUserCaImpl::CmInstallUserCaImpl(ani_env *env, ani_arraybuffer aniCertData,
-    ani_enum_item aniCertScope, ani_enum_item aniCertFormat) : CertManagerAniImpl(env)
+    ani_enum_item aniCertScope, ani_enum_item aniCertFormat)
+    : CertManagerAniImpl(env, "installUserTrustedCertificate")
 {
     this->aniCertData = aniCertData;
     this->aniCertScope = aniCertScope;
@@ -125,6 +126,8 @@ void CmInstallUserCaImpl::OnFinish()
         CM_FREE_PTR(certUriList->uriList);
         CM_FREE_PTR(certUriList);
     }
+    (void)memset_s(this->certData.data, this->certData.size, 0, this->certData.size);
+    CM_FREE_BLOB(this->certData);
     return;
 }
 }

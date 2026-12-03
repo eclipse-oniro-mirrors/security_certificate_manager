@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -15,8 +15,12 @@
 
 #include "cert_manager_query.h"
 
+#include <stdio.h>
+#include <string.h>
+
 #include "securec.h"
 #include "cm_cert_property_rdb.h"
+#include "cm_root_ca_store_rdb.h"
 #include "cm_log.h"
 #include "cm_type.h"
 #include "cm_x509.h"
@@ -421,12 +425,12 @@ static int32_t GetUserCertAlias(const char *uri, struct CmBlob *alias)
     uint32_t size = strlen(certProperty.alias) + 1;
     if (size <= 1) {
         size = strlen(certUri.object) + 1;
-        if (memcpy_s(alias->data, size, certUri.object, size) != EOK) {
+        if (memcpy_s(alias->data, alias->size, certUri.object, size) != EOK) {
             (void)CertManagerFreeUri(&certUri);
             return CMR_ERROR_MEM_OPERATION_COPY;
         }
     } else {
-        if (memcpy_s(alias->data, size, (uint8_t *)certProperty.alias, size) != EOK) {
+        if (memcpy_s(alias->data, alias->size, (uint8_t *)certProperty.alias, size) != EOK) {
             (void)CertManagerFreeUri(&certUri);
             return CMR_ERROR_MEM_OPERATION_COPY;
         }
@@ -581,6 +585,41 @@ static int32_t GetCertInfo(const struct CertFileInfo *certFileInfo, uint32_t sto
     return ret;
 }
 
+/* manual status of one system root CA: disabled only when root_ca_cert_store
+ * carries a row with the same uri; no row counts as enabled */
+static uint32_t GetSystemCertManualStatus(const struct CmBlob *fileName,
+    const struct RootCaStoreRecord *disabledRecords, uint32_t disabledCount)
+{
+    /* fileName carries its NUL terminator and record.uri is NUL terminated:
+     * equal length including it and equal bytes mean the same uri */
+    for (uint32_t j = 0; j < disabledCount; j++) {
+        if ((fileName->size == strlen(disabledRecords[j].uri) + 1) &&
+            (memcmp(fileName->data, disabledRecords[j].uri, fileName->size) == 0)) {
+            return CERT_STATUS_DISABLED;
+        }
+    }
+    return CERT_STATUS_ENABLED;
+}
+
+/* fetch the disabled rows in one shot so the per-certificate loop only does
+ * an in-memory match; shared with the policy file regeneration */
+int32_t GetDisabledRootCaRecords(struct RootCaStoreRecord **records, uint32_t *count)
+{
+    *records = (struct RootCaStoreRecord *)CMMalloc(MAX_COUNT_CERTIFICATE_ALL *
+        sizeof(struct RootCaStoreRecord));
+    if (*records == NULL) {
+        CM_LOG_E("malloc disabled records failed");
+        return CMR_ERROR_MALLOC_FAIL;
+    }
+    int32_t ret = QueryDisabledRootCa(*records, MAX_COUNT_CERTIFICATE_ALL, count);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("query disabled root ca failed, ret = %d", ret);
+        CM_FREE_PTR(*records);
+        *records = NULL;
+    }
+    return ret;
+}
+
 int32_t CmGetCertListInfo(const struct CmContext *context, uint32_t store,
     const struct CmMutableBlob *certFileList, struct CertBlob *certBlob, uint32_t *status)
 {
@@ -593,12 +632,27 @@ int32_t CmGetCertListInfo(const struct CmContext *context, uint32_t store,
         return ret;
     }
 
+    /* the system store reports the manual disable state recorded in
+     * root_ca_cert_store: one query up front beats one per certificate */
+    struct RootCaStoreRecord *disabledRecords = NULL;
+    uint32_t disabledCount = 0;
+    if (store == CM_SYSTEM_TRUSTED_STORE) {
+        ret = GetDisabledRootCaRecords(&disabledRecords, &disabledCount);
+        if (ret != CM_SUCCESS) {
+            /* fail open on the read path: a broken root_ca_cert_store must not
+             * fail the whole system CA listing — show every preset root CA as
+             * enabled until the store recovers (the set path stays hard-fail) */
+            ret = CM_SUCCESS;
+            disabledCount = 0;
+        }
+    }
+
     for (uint32_t i = 0; i < certFileList->size; i++) {
         struct CmContext certContext = {0};
         ret = GetCertContext(&cFileList[i].fileName, &certContext, context, store);
         if (ret != CM_SUCCESS) {
             CM_LOG_E("Failed to get cert context");
-            return ret;
+            break;
         }
 
         ret = GetCertInfo(&cFileList[i], store, &(certBlob->certAlias[i]), &(certBlob->subjectName[i]));
@@ -611,22 +665,112 @@ int32_t CmGetCertListInfo(const struct CmContext *context, uint32_t store,
         if (memcpy_s(certBlob->uri[i].data, MAX_LEN_URI, cFileList[i].fileName.data,
             cFileList[i].fileName.size) != EOK) {
             CM_LOG_E("Failed to get cert uri");
-            return CMR_ERROR_MEM_OPERATION_COPY;
+            ret = CMR_ERROR_MEM_OPERATION_COPY;
+            break;
         }
 
         certBlob->uri[i].size = cFileList[i].fileName.size; /* uri */
 
         if (store == CM_SYSTEM_TRUSTED_STORE) {
-            status[i] = CERT_STATUS_ENABLED;
+            status[i] = GetSystemCertManualStatus(&cFileList[i].fileName, disabledRecords, disabledCount);
             continue;
         }
         ret = CmGetCertConfigStatus((char *)cFileList[i].fileName.data, &status[i]);
         if (ret != CM_SUCCESS) {
             CM_LOG_E("Failed to get cert status, ret = %d", ret);
-            return CMR_ERROR_GET_CERT_STATUS;
+            ret = CMR_ERROR_GET_CERT_STATUS;
+            break;
         }
     }
+    CM_FREE_PTR(disabledRecords);
     return ret;
+}
+
+#define CM_CERT_STORE_VERSION_FILE "/system/etc/security/cert_manager/certificates/certStore.cfg"
+
+/* Judge algorithm by the cert store directory path: GM certs reside under
+ * SYSTEM_CA_STORE_GM ("/system/etc/security/certificates_gm/"), international
+ * under SYSTEM_CA_STORE ("/system/etc/security/certificates/"). cFileList[i].path
+ * is filled by GetCertNameAndPath, so judge by path instead of scanning cert content. */
+static bool IsSystemCertGm(const struct CmBlob *path)
+{
+    if (path == NULL || path->data == NULL) {
+        return false;
+    }
+    return strncmp((const char *)path->data, SYSTEM_CA_STORE_GM, strlen(SYSTEM_CA_STORE_GM)) == 0;
+}
+
+static void ReadCertStoreVersion(struct CmCertStoreInfo *certStoreInfo)
+{
+    if (certStoreInfo == NULL) {
+        return;
+    }
+    (void)memset_s(certStoreInfo, sizeof(struct CmCertStoreInfo), 0, sizeof(struct CmCertStoreInfo));
+    FILE *fp = fopen(CM_CERT_STORE_VERSION_FILE, "r");
+    if (fp == NULL) {
+        CM_LOG_D("cert store version file not found");
+        return;
+    }
+    /* certStore.cfg format: key=value per line
+     *   certStoreVersion=20251230      (international algorithm CA store version)
+     *   smCertStoreVersion=20261030    (SM algorithm CA store version)
+     */
+    char line[256] = {0};
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        size_t len = strnlen(line, sizeof(line));
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+            line[--len] = '\0';
+        }
+        char *eq = strchr(line, '=');
+        if (eq == NULL) {
+            continue;
+        }
+        *eq = '\0';
+        const char *key = line;
+        const char *val = eq + 1;
+        size_t valLen = strnlen(val, MAX_LEN_CERT_STORE_VERSION);
+        if (valLen >= MAX_LEN_CERT_STORE_VERSION) {
+            valLen = MAX_LEN_CERT_STORE_VERSION - 1;
+        }
+        if (strcmp(key, "certStoreVersion") == 0) {
+            (void)memcpy_s(certStoreInfo->certStoreVersion, MAX_LEN_CERT_STORE_VERSION, val, valLen);
+        } else if (strcmp(key, "smCertStoreVersion") == 0) {
+            (void)memcpy_s(certStoreInfo->smCertStoreVersion, MAX_LEN_CERT_STORE_VERSION, val, valLen);
+        }
+    }
+    (void)fclose(fp);
+}
+
+int32_t CmGetSystemTrustedCertListInfo(const struct CmContext *context, enum CmCertAlgorithm certAlg,
+    const struct CmMutableBlob *certFileList, struct CertBlob *certBlob, uint32_t *status,
+    struct CmCertStoreInfo *certStoreInfo)
+{
+    if (certFileList == NULL || certBlob == NULL || status == NULL || certStoreInfo == NULL) {
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    int32_t ret = CmGetCertListInfo(context, CM_SYSTEM_TRUSTED_STORE, certFileList, certBlob, status);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("CmGetCertListInfo fail");
+        return ret;
+    }
+
+    if (certAlg != CM_CERT_ALG_ALL) {
+        struct CertFileInfo *cFileList = (struct CertFileInfo *)certFileList->data;
+        for (uint32_t i = 0; i < certFileList->size; i++) {
+            if (certBlob->uri[i].size == 0) {
+                continue; /* already skipped by CmGetCertListInfo */
+            }
+            enum CmCertAlgorithm alg = IsSystemCertGm(&cFileList[i].path) ?
+                CM_CERT_ALG_SM : CM_CERT_ALG_INTERNATIONAL;
+            if (alg != certAlg) {
+                certBlob->uri[i].size = 0; /* filter out: CmGetCertListPack will skip */
+            }
+        }
+    }
+
+    ReadCertStoreVersion(certStoreInfo);
+    return CM_SUCCESS;
 }
 
 void CmFreeCertBlob(struct CertBlob *certBlob)
@@ -636,7 +780,7 @@ void CmFreeCertBlob(struct CertBlob *certBlob)
         return;
     }
 
-    for (uint32_t i = 0; i < MAX_COUNT_CERTIFICATE; i++) {
+    for (uint32_t i = 0; i < MAX_COUNT_CERTIFICATE_ALL; i++) {
         CM_FREE_BLOB(certBlob->uri[i]);
         CM_FREE_BLOB(certBlob->subjectName[i]);
         CM_FREE_BLOB(certBlob->certAlias[i]);
@@ -659,7 +803,7 @@ uint32_t CmGetMatchedCertIndex(const struct CmMutableBlob *certFileList, const s
             continue;
         }
 
-        if ((certUri->size <= cFileList[i].fileName.size) &&
+        if ((certUri->size == cFileList[i].fileName.size) &&
             (memcmp(certUri->data, cFileList[i].fileName.data, certUri->size) == 0)) {
             matchIndex = i;
             break;

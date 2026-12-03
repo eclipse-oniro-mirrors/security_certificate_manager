@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -17,11 +17,14 @@
 
 #include "securec.h"
 
+#include <memory>
+
 #include "cert_manager_api.h"
 #include "cm_log.h"
 #include "cm_mem.h"
 #include "cm_type.h"
 #include "cm_napi_common.h"
+#include "cm_metrics.h"
 
 namespace CMNapi {
 namespace {
@@ -37,7 +40,11 @@ struct GetCertListAsyncContextT {
     int32_t result = 0;
     uint32_t store = 0;
     enum CmCertScope scope = CM_ALL_USER;
+    enum CmCertAlgorithm certAlg = CM_CERT_ALG_ALL;
+    bool hasCertAlg = false;
     struct CertList *certificateList = nullptr;
+    struct CmCertStoreInfo *certStoreInfo = nullptr;
+    std::shared_ptr<OHOS::Security::CertManager::CmMetricsReport> metricsReport = nullptr;
 };
 using GetCertListAsyncContext = GetCertListAsyncContextT *;
 
@@ -62,6 +69,11 @@ static void DeleteGetCertListAsyncContext(napi_env env, GetCertListAsyncContext 
 
     if (context->certificateList != nullptr) {
         FreeCertList(context->certificateList);
+    }
+
+    if (context->certStoreInfo != nullptr) {
+        CmFree(context->certStoreInfo);
+        context->certStoreInfo = nullptr;
     }
 
     CmFree(context);
@@ -95,10 +107,27 @@ static napi_value GetCertListParseParams(napi_env env, napi_callback_info info,
 
     /* get system ca list */
     if (store == CM_SYSTEM_TRUSTED_STORE) {
-        if (argc != CM_NAPI_GET_CERT_LIST_MIN_ARGS) { /* no args when get system ca list */
-            ThrowError(env, PARAM_ERROR, "arguments count invalid when getting system trusted certificate list");
+        if (argc != CM_NAPI_GET_CERT_LIST_MIN_ARGS && argc != CM_NAPI_GET_CERT_LIST_MAX_ARGS) {
+            ThrowError(env, PARAM_ERROR, "arguments count invalid when getting system trusted certificate list",
+                context->metricsReport.get());
             CM_LOG_E("arguments count is not expected when getting system trusted certificate list");
             return nullptr;
+        }
+        if (argc == CM_NAPI_GET_CERT_LIST_MAX_ARGS) {
+            uint32_t alg = 0;
+            napi_value algVal = ParseUint32(env, argv[0], alg);
+            if (algVal == nullptr) {
+                ThrowError(env, PARAMETER_VALIDATION_FAILED, "Failed to get certAlg", context->metricsReport.get());
+                CM_LOG_E("Failed to get certAlg when get system cert list");
+                return nullptr;
+            }
+            if (alg >= CM_CERT_ALG_BUTT) {
+                ThrowError(env, PARAMETER_VALIDATION_FAILED, "invalid certAlg", context->metricsReport.get());
+                CM_LOG_E("invalid certAlg: %u", alg);
+                return nullptr;
+            }
+            context->certAlg = static_cast<enum CmCertAlgorithm>(alg);
+            context->hasCertAlg = true;
         }
         context->store = store;
         return GetInt32(env, 0);
@@ -107,7 +136,8 @@ static napi_value GetCertListParseParams(napi_env env, napi_callback_info info,
     /* get user ca list */
     if ((argc != CM_NAPI_GET_CERT_LIST_MIN_ARGS) &&
         (argc != CM_NAPI_GET_CERT_LIST_MAX_ARGS)) {
-        ThrowError(env, PARAM_ERROR, "arguments count invalid when getting user trusted certificate list");
+        ThrowError(env, PARAM_ERROR, "arguments count invalid when getting user trusted certificate list",
+            context->metricsReport.get());
         CM_LOG_E("arguments count is not expected when getting trusted certificate list");
         return nullptr;
     }
@@ -115,7 +145,7 @@ static napi_value GetCertListParseParams(napi_env env, napi_callback_info info,
     if (argc == CM_NAPI_GET_CERT_LIST_MAX_ARGS) {
         int32_t ret = GetAndCheckScope(env, argv[0], context->scope);
         if (ret != CM_SUCCESS) {
-            ThrowError(env, PARAM_ERROR, "Failed to get scope");
+            ThrowError(env, PARAM_ERROR, "Failed to get scope", context->metricsReport.get());
             CM_LOG_E("Failed to get scope when get certlist function");
             return nullptr;
         }
@@ -133,8 +163,24 @@ static napi_value GetCertListWriteResult(napi_env env, GetCertListAsyncContext c
         context->certificateList->certAbstract, context->certificateList->certsCount);
     if (certChains != nullptr) {
         napi_set_named_property(env, result, CM_RESULT_PRPPERTY_CERTLIST.c_str(), certChains);
+    } else if (context->store == CM_SYSTEM_TRUSTED_STORE) {
+        NAPI_CALL(env, napi_create_array(env, &certChains));
+        napi_set_named_property(env, result, CM_RESULT_PRPPERTY_CERTLIST.c_str(), certChains);
     } else {
         NAPI_CALL(env, napi_get_undefined(env, &result));
+    }
+
+    if (context->store == CM_SYSTEM_TRUSTED_STORE && context->certStoreInfo != nullptr) {
+        napi_value storeInfoObj = nullptr;
+        NAPI_CALL(env, napi_create_object(env, &storeInfoObj));
+        napi_value ver = nullptr;
+        NAPI_CALL(env, napi_create_string_utf8(env, context->certStoreInfo->certStoreVersion,
+            NAPI_AUTO_LENGTH, &ver));
+        napi_set_named_property(env, storeInfoObj, "certStoreVersion", ver);
+        NAPI_CALL(env, napi_create_string_utf8(env, context->certStoreInfo->smCertStoreVersion,
+            NAPI_AUTO_LENGTH, &ver));
+        napi_set_named_property(env, storeInfoObj, "smCertStoreVersion", ver);
+        napi_set_named_property(env, result, "certStoreInfo", storeInfoObj);
     }
     return result;
 }
@@ -163,7 +209,21 @@ static void GetCertListExecute(napi_env env, void *data)
     context->certificateList->certsCount = MAX_COUNT_CERTIFICATE_ALL;
 
     if (context->store == CM_SYSTEM_TRUSTED_STORE) {
-        context->result = CmGetCertList(context->store, context->certificateList);
+        if (context->hasCertAlg) {
+            context->certStoreInfo = static_cast<struct CmCertStoreInfo *>(CmMalloc(sizeof(struct CmCertStoreInfo)));
+            if (context->certStoreInfo == nullptr) {
+                CM_LOG_E("malloc certStoreInfo fail");
+                context->result = CMR_ERROR_MALLOC_FAIL;
+                return;
+            }
+            (void)memset_s(context->certStoreInfo, sizeof(struct CmCertStoreInfo), 0,
+                sizeof(struct CmCertStoreInfo));
+            context->result = CmGetSystemTrustedCertList(context->certAlg, context->certificateList,
+                context->certStoreInfo);
+        } else {
+            /* original no-arg path: behavior unchanged, no certStoreInfo */
+            context->result = CmGetCertList(context->store, context->certificateList);
+        }
         return;
     }
 
@@ -175,15 +235,17 @@ static void GetCertListExecute(napi_env env, void *data)
     }
 }
 
-static void GetCertListComplete(napi_env env, napi_status status, void *data)
+static void GetCertListResolve(napi_env env, GetCertListAsyncContext context)
 {
-    GetCertListAsyncContext context = static_cast<GetCertListAsyncContext>(data);
     napi_value result[RESULT_NUMBER] = { nullptr };
     if (context->result == CM_SUCCESS) {
         NAPI_CALL_RETURN_VOID(env, napi_create_uint32(env, 0, &result[0]));
         result[1] = GetCertListWriteResult(env, context);
+        if (context->metricsReport != nullptr) {
+            context->metricsReport->Finish(CM_SUCCESS);
+        }
     } else {
-        result[0] = GenerateBusinessError(env, context->result);
+        result[0] = GenerateBusinessError(env, context->result, context->metricsReport.get());
         NAPI_CALL_RETURN_VOID(env, napi_get_undefined(env, &result[1]));
     }
     if (context->deferred != nullptr) {
@@ -191,10 +253,16 @@ static void GetCertListComplete(napi_env env, napi_status status, void *data)
     } else {
         GenerateCallback(env, context->callback, result, CM_ARRAY_SIZE(result), context->result);
     }
+}
+
+static void GetCertListComplete(napi_env env, napi_status status, void *data)
+{
+    GetCertListAsyncContext context = static_cast<GetCertListAsyncContext>(data);
+    GetCertListResolve(env, context);
     DeleteGetCertListAsyncContext(env, context);
 }
 
-static napi_value GetCertListAsyncWork(napi_env env, GetCertListAsyncContext context)
+static napi_value GetCertListAsyncWork(napi_env env, GetCertListAsyncContext &context)
 {
     napi_value promise = nullptr;
     GenerateNapiPromise(env, context->callback, &context->deferred, &promise);
@@ -214,8 +282,8 @@ static napi_value GetCertListAsyncWork(napi_env env, GetCertListAsyncContext con
     napi_status status = napi_queue_async_work(env, context->asyncWork);
     if (status != napi_ok) {
         GET_AND_THROW_LAST_ERROR((env));
-        DeleteGetCertListAsyncContext(env, context);
         CM_LOG_E("could not queue async work");
+        DeferredResolveUndefined(env, context->deferred);
         return nullptr;
     }
     return promise;
@@ -224,11 +292,18 @@ static napi_value GetCertListAsyncWork(napi_env env, GetCertListAsyncContext con
 napi_value CMNapiGetSystemCertList(napi_env env, napi_callback_info info)
 {
     CM_LOG_I("get system cert list enter");
+    OHOS::Security::CertManager::CmMetricsReport report("getSystemTrustedCertificateList");
+    report.Start();
     GetCertListAsyncContext context = CreateGetCertListAsyncContext();
     if (context == nullptr) {
         CM_LOG_E("could not create context");
+        report.Finish(INNER_FAILURE);
         return nullptr;
     }
+    // Move the report handle into the async context; the Complete callback owns
+    // Finish from now on.
+    auto reportHolder = std::make_shared<OHOS::Security::CertManager::CmMetricsReport>(std::move(report));
+    context->metricsReport = reportHolder;
     napi_value result = GetCertListParseParams(env, info, context, CM_SYSTEM_TRUSTED_STORE);
     if (result == nullptr) {
         CM_LOG_E("could not parse params");
@@ -238,6 +313,7 @@ napi_value CMNapiGetSystemCertList(napi_env env, napi_callback_info info)
     result = GetCertListAsyncWork(env, context);
     if (result == nullptr) {
         CM_LOG_E("could not start async work");
+        reportHolder->Finish(INNER_FAILURE);
         DeleteGetCertListAsyncContext(env, context);
         return nullptr;
     }
@@ -248,27 +324,29 @@ napi_value CMNapiGetSystemCertList(napi_env env, napi_callback_info info)
 napi_value CMNapiGetAllUserTrustedCertList(napi_env env, napi_callback_info info)
 {
     CM_LOG_I("get all user cert list enter");
-
+    OHOS::Security::CertManager::CmMetricsReport report("getAllUserTrustedCertificates");
+    report.Start();
     GetCertListAsyncContext context = CreateGetCertListAsyncContext();
     if (context == nullptr) {
         CM_LOG_E("create context failed");
+        report.Finish(INNER_FAILURE);
         return nullptr;
     }
-
+    auto reportHolder = std::make_shared<OHOS::Security::CertManager::CmMetricsReport>(std::move(report));
+    context->metricsReport = reportHolder;
     napi_value result = GetCertListParseParams(env, info, context, CM_USER_TRUSTED_STORE);
     if (result == nullptr) {
         CM_LOG_E("could not parse user trusted cert list params");
         DeleteGetCertListAsyncContext(env, context);
         return nullptr;
     }
-
     result = GetCertListAsyncWork(env, context);
     if (result == nullptr) {
         CM_LOG_E("get user trusted cert list async work failed");
+        reportHolder->Finish(INNER_FAILURE);
         DeleteGetCertListAsyncContext(env, context);
         return nullptr;
     }
-
     CM_LOG_I("get all user cert list end");
     return result;
 }

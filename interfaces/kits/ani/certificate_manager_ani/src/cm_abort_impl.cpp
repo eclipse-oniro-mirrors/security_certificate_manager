@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,7 +19,8 @@
 #include "cert_manager_api.h"
 
 namespace OHOS::Security::CertManager::Ani {
-CmAbortImpl::CmAbortImpl(ani_env *env, ani_arraybuffer aniHandle) : CertManagerAniImpl(env)
+CmAbortImpl::CmAbortImpl(ani_env *env, ani_arraybuffer aniHandle)
+    : CertManagerAniImpl(env, "abort")
 {
     this->aniHandle = aniHandle;
 }
@@ -55,6 +56,7 @@ int32_t CmAbortImpl::UnpackResult()
 
 void CmAbortImpl::OnFinish()
 {
+    CM_FREE_BLOB(this->handle);
     return;
 }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -30,6 +30,9 @@
 #include "cert_manager_query.h"
 #include "cert_manager_ukey_operation.h"
 #include "cm_cert_property_rdb.h"
+#include "cm_config_rdb.h"
+#include "cm_revocation_cache_rdb.h"
+#include "cm_root_ca_store_rdb.h"
 #include "cert_manager_crypto_operation.h"
 #include "cm_log.h"
 #include "cm_type.h"
@@ -69,6 +72,26 @@ int32_t CertManagerInitialize(void)
     ret = CreateCertPropertyRdb();
     if (ret != CM_SUCCESS) {
         return ret;
+    }
+
+    ret = CreateCertManagerConfigRdb();
+    if (ret != CM_SUCCESS) {
+        return ret;
+    }
+
+    /* the revocation/forceCheck directories come from cert_manager_service.cfg;
+     * the root ca table + a policy-file regeneration self-heal the state on
+     * every SA start (config rdb created above) */
+    (void)CreateRevocationCacheRdb();
+    /* best-effort init: a failure here must not block the SA from starting —
+     * status reads fail open (all system CA enabled); the table creation is
+     * retried on the next SA start, while every successful status set
+     * regenerates the policy file */
+    if (CreateRootCaStoreRdb() != CM_SUCCESS) {
+        CM_LOG_E("create root ca store rdb failed, keep fail-open");
+    }
+    if (CmRegenerateRevocationPolicyFile() != CM_SUCCESS) {
+        CM_LOG_E("regenerate revocation policy file failed on boot");
     }
 
     return CM_SUCCESS;
@@ -241,20 +264,65 @@ int32_t CertManagerFindCertFileNameByUri(const struct CmContext *context, const 
     return ret;
 }
 
+static int32_t GetRdbCertLevelAndCheckStore(const struct CmBlob *keyUri, const uint32_t store,
+    struct CertProperty *certProp, enum CmAuthStorageLevel *level)
+{
+    (void)memset_s(certProp, sizeof(struct CertProperty), 0, sizeof(struct CertProperty));
+    certProp->level = ERROR_LEVEL;
+    int32_t ret = QueryCertProperty((char *)keyUri->data, certProp);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("query cert property failed, ret = %d", ret);
+        return ret;
+    }
+
+    if (certProp->level == ERROR_LEVEL) {
+        *level = CM_AUTH_STORAGE_LEVEL_EL1;
+        CM_LOG_I("Remove cred level is ERROR_LEVEL, change to default level el1");
+    } else {
+        *level = certProp->level;
+    }
+
+    if (strnlen(certProp->uri, MAX_LEN_URI) != 0) { /* rdb record exists */
+        if ((uint32_t)certProp->certStore != store) {
+            CM_LOG_E("cert store %u mismatch input store %u", (uint32_t)certProp->certStore, store);
+            return CMR_ERROR_NOT_EXIST;
+        }
+    }
+    return CM_SUCCESS;
+}
+
+/* private credential rdb record must belong to the caller, forbid cross-app removal */
+static int32_t CheckRdbCertOwner(const struct CmContext *context, const struct CertProperty *certProp,
+    const uint32_t store)
+{
+    if (strnlen(certProp->uri, MAX_LEN_URI) == 0) { /* no rdb record, nothing to check */
+        return CM_SUCCESS;
+    }
+    if (store != CM_PRI_CREDENTIAL_STORE) {
+        return CM_SUCCESS;
+    }
+    if (((uint32_t)certProp->userId == context->userId) && ((uint32_t)certProp->uid == context->uid)) {
+        return CM_SUCCESS;
+    }
+    CM_LOG_E("private credential does not belong to caller");
+    return CMR_ERROR_PERMISSION_DENIED;
+}
+
 int32_t CmRemoveAppCert(const struct CmContext *context, const struct CmBlob *keyUri,
     const uint32_t store)
 {
     ASSERT_ARGS(context && keyUri && keyUri->data && keyUri->size);
 
+    struct CertProperty certProp;
     enum CmAuthStorageLevel level;
-    int32_t ret = GetRdbAuthStorageLevel(keyUri, &level);
+    int32_t ret = GetRdbCertLevelAndCheckStore(keyUri, store, &certProp, &level);
     if (ret != CM_SUCCESS) {
-        CM_LOG_E("get rdb auth storage level failed, ret = %d", ret);
         return ret;
     }
-    if (level == ERROR_LEVEL) {
-        level = CM_AUTH_STORAGE_LEVEL_EL1;
-        CM_LOG_I("Remove cred level is ERROR_LEVEL, change to default level el1");
+
+    ret = CheckRdbCertOwner(context, &certProp, store);
+    if (ret != CM_SUCCESS) {
+        return ret;
     }
 
     if (store == CM_CREDENTIAL_STORE) {
@@ -370,6 +438,7 @@ void CmFreeFileNames(struct CmBlob *fileNames, const uint32_t fileSize)
     for (uint32_t i = 0; i < fileSize; i++) {
         if (fileNames[i].data != NULL) {
             CMFree(fileNames[i].data);
+            fileNames[i].data = NULL;
             fileNames[i].size = 0;
         }
     }
@@ -564,10 +633,10 @@ int32_t CmServiceGetAppCertListByUid(const struct CmContext *context, uint32_t s
     return CM_SUCCESS;
 }
 
-int32_t CmServiceGetUkeyCertList(const struct CmBlob *ukeyProvider, uint32_t certPurpose, uint32_t paramsCount,
+int32_t CmServiceGetUkeyCertList(const struct CmBlob *ukeyProvider, uint32_t certPurpose,
     struct CredentialDetailList *credentialDetailList)
 {
-    int32_t ret = CmGetUkeyCertListByHksCertInfoSet(ukeyProvider, certPurpose, paramsCount,
+    int32_t ret = CmGetUkeyCertListByHksCertInfoSet(ukeyProvider, certPurpose,
         credentialDetailList);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("CmGetUkeyCertListByHksCertInfoSet failed, ret = %d", ret);
@@ -576,10 +645,10 @@ int32_t CmServiceGetUkeyCertList(const struct CmBlob *ukeyProvider, uint32_t cer
     return CM_SUCCESS;
 }
 
-int32_t CmServiceGetUkeyCert(const struct CmBlob *keyUri, uint32_t certPurpose, uint32_t paramsCount,
+int32_t CmServiceGetUkeyCert(const struct CmBlob *keyUri, uint32_t certPurpose,
     struct CredentialDetailList *credentialDetailList)
 {
-    int32_t ret = CmGetUkeyCertByHksCertInfoSet(keyUri, certPurpose, paramsCount,
+    int32_t ret = CmGetUkeyCertByHksCertInfoSet(keyUri, certPurpose,
         credentialDetailList);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("CmGetUkeyCertByHksCertInfoSet failed, ret = %d", ret);
@@ -746,6 +815,10 @@ int32_t CmGetDisplayNameByURI(const struct CmBlob *uri, const char *object, stru
     if ((CmCheckBlob(uri) != CM_SUCCESS) || (object == NULL) ||
         (CmCheckBlob(displayName) != CM_SUCCESS)) {
         CM_LOG_E("input param is invalid");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    if (uri->data[uri->size - 1] != '\0') {
+        CM_LOG_E("uri is not null-terminated");
         return CMR_ERROR_INVALID_ARGUMENT;
     }
     int32_t ret = CM_SUCCESS;
@@ -1067,6 +1140,8 @@ static int32_t HandleNotEmptyAlias(const struct CmBlob *certAlias, const enum Al
             CM_LOG_E("memcpy object name failed");
             return CMR_ERROR_MEM_OPERATION_COPY;
         }
+        objectName->size = object.size;
+        objectName->data[objectName->size - 1] = '\0';
     } else {
         ret = GetNameEncode(&object, objectName);
         if (ret != CM_SUCCESS) {

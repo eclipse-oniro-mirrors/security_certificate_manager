@@ -105,6 +105,84 @@ std::shared_ptr<NativeRdb::AbsSharedResultSet> CmRdbDataManager::QueryData(const
     return absSharedResultSet;
 }
 
+std::shared_ptr<NativeRdb::AbsSharedResultSet> CmRdbDataManager::QueryAllData()
+{
+    CM_LOG_D("enter CmRdbDataManager QueryAllData");
+    auto rdbStore = GetRdbStore();
+    if (rdbStore == nullptr) {
+        CM_LOG_E("rdbStore is nullptr");
+        return nullptr;
+    }
+
+    NativeRdb::AbsRdbPredicates queryPredicates(rdbConfig_.tableName);
+    std::shared_ptr<NativeRdb::AbsSharedResultSet> absSharedResultSet =
+        rdbStore->Query(queryPredicates, std::vector<std::string>());
+    if (absSharedResultSet == nullptr) {
+        CM_LOG_E("absSharedResultSet is nullptr");
+        return nullptr;
+    }
+    if (!absSharedResultSet->HasBlock()) {
+        CM_LOG_E("absSharedResultSet query all failed");
+        absSharedResultSet->Close();
+        return nullptr;
+    }
+    return absSharedResultSet;
+}
+
+bool CmRdbDataManager::ExecuteSql(const std::string &sql, const std::vector<NativeRdb::ValueObject> &args)
+{
+    CM_LOG_D("enter CmRdbDataManager ExecuteSql");
+    auto rdbStore = GetRdbStore();
+    if (rdbStore == nullptr) {
+        CM_LOG_E("rdbStore is nullptr");
+        return false;
+    }
+
+    int ret = rdbStore->ExecuteSql(sql, args);
+    if (ret != NativeRdb::E_OK) {
+        CM_LOG_E("Failed to execute sql, ret: %{public}d", ret);
+        return false;
+    }
+    return true;
+}
+
+std::shared_ptr<NativeRdb::AbsSharedResultSet> CmRdbDataManager::QueryBySql(const std::string &sql,
+    const std::vector<NativeRdb::ValueObject> &args)
+{
+    CM_LOG_D("enter CmRdbDataManager QueryBySql");
+    auto rdbStore = GetRdbStore();
+    if (rdbStore == nullptr) {
+        CM_LOG_E("rdbStore is nullptr");
+        return nullptr;
+    }
+
+    auto absSharedResultSet = rdbStore->QuerySql(sql, args);
+    if (absSharedResultSet == nullptr) {
+        CM_LOG_E("absSharedResultSet is nullptr");
+        return nullptr;
+    }
+    return absSharedResultSet;
+}
+
+std::shared_ptr<NativeRdb::AbsSharedResultSet> CmRdbDataManager::QueryDataWithPredicates(
+    const NativeRdb::AbsRdbPredicates &predicates)
+{
+    CM_LOG_D("enter CmRdbDataManager QueryDataWithPredicates");
+    auto rdbStore = GetRdbStore();
+    if (rdbStore == nullptr) {
+        CM_LOG_E("rdbStore is nullptr");
+        return nullptr;
+    }
+
+    std::shared_ptr<NativeRdb::AbsSharedResultSet> absSharedResultSet =
+        rdbStore->Query(predicates, std::vector<std::string>());
+    if (absSharedResultSet == nullptr) {
+        CM_LOG_E("absSharedResultSet is nullptr");
+        return nullptr;
+    }
+    return absSharedResultSet;
+}
+
 bool CmRdbDataManager::CreateTable()
 {
     CM_LOG_D("enter CmRdbDataManager CreateTable");

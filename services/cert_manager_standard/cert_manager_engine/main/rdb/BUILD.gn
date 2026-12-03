@@ -1,4 +1,4 @@
-# Copyright (C) 2024 Huawei Device Co., Ltd.
+# Copyright (C) 2024-2026 Huawei Device Co., Ltd.
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
@@ -23,6 +23,7 @@ ohos_static_library("libcert_manager_rdb_static") {
   part_name = "certificate_manager"
   public_configs = [ ":cert_manager_config" ]
   branch_protector_ret = "pac_ret"
+  stack_protector_ret = true
   sanitize = {
     cfi = true
     cfi_cross_dso = true
@@ -36,8 +37,11 @@ ohos_static_library("libcert_manager_rdb_static") {
 
   sources = [
     "src/cm_cert_property_rdb.cpp",
+    "src/cm_config_rdb.cpp",
     "src/cm_rdb_data_manager.cpp",
     "src/cm_rdb_open_callback.cpp",
+    "src/cm_revocation_cache_rdb.cpp",
+    "src/cm_root_ca_store_rdb.cpp",
   ]
 
   deps = [ "${cert_manager_root_dir}/frameworks/cert_manager_standard/main/common:libcert_manager_common_standard_static" ]

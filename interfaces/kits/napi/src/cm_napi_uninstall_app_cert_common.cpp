@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -23,6 +23,7 @@
 #include "cm_mem.h"
 #include "cm_type.h"
 #include "cm_napi_common.h"
+#include "cm_metrics.h"
 
 namespace CMNapi {
 namespace {
@@ -65,14 +66,15 @@ napi_value UninstallAppCertParseParams(
     NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr));
 
     if (context->store != APPLICATION_PRIVATE_CERTIFICATE_STORE && argc != CM_NAPI_UNINSTALL_APP_CERT_ARGS) {
-        ThrowError(env, PARAM_ERROR, "arguments count invalid, arguments count need 1.");
+        ThrowError(env, PARAM_ERROR, "arguments count invalid, arguments count need 1.", context->metricsReport.get());
         CM_LOG_E("arguments count invalid. argc = %d", argc);
         return nullptr;
     }
 
     if (context->store == APPLICATION_PRIVATE_CERTIFICATE_STORE) {
         if (argc != CM_NAPI_UNINSTALL_APP_CERT_ARGS && argc != CM_NAPI_UNINSTALL_APP_CERT_ARGS_CALLBACK) {
-            ThrowError(env, PARAM_ERROR, "arguments count invalid, arguments count need between 1 and 2");
+            ThrowError(env, PARAM_ERROR, "arguments count invalid, arguments count need between 1 and 2",
+                context->metricsReport.get());
             CM_LOG_E("arguments count invalid. argc = %d", argc);
             return nullptr;
         }
@@ -81,7 +83,8 @@ napi_value UninstallAppCertParseParams(
     size_t index = 0;
     napi_value result = ParseString(env, argv[index], context->keyUri);
     if (result == nullptr) {
-        ThrowError(env, PARAM_ERROR, "keyUri is not a string or length is 0 or too long.");
+        ThrowError(env, PARAM_ERROR, "keyUri is not a string or length is 0 or too long.",
+            context->metricsReport.get());
         CM_LOG_E("could not get cert uri");
         return nullptr;
     }
@@ -90,7 +93,8 @@ napi_value UninstallAppCertParseParams(
     if (index < argc) {
         int32_t ret = GetCallback(env, argv[index], context->callback);
         if (ret != CM_SUCCESS) {
-            ThrowError(env, PARAM_ERROR, "Get callback failed, callback must be a function.");
+            ThrowError(env, PARAM_ERROR, "Get callback failed, callback must be a function.",
+                context->metricsReport.get());
             CM_LOG_E("get callback function faild when uninstall applicaiton cert");
             return nullptr;
         }
@@ -99,7 +103,43 @@ napi_value UninstallAppCertParseParams(
     return GetInt32(env, 0);
 }
 
-napi_value UninstallAppCertAsyncWork(napi_env env, UninstallAppCertAsyncContext asyncContext)
+static void UninstallAppCertExecute(napi_env env, void *data)
+{
+    UninstallAppCertAsyncContext context = static_cast<UninstallAppCertAsyncContext>(data);
+    context->result = CmUninstallAppCert(context->keyUri, context->store);
+    if (context->store == APPLICATION_PRIVATE_CERTIFICATE_STORE && context->result == CMR_ERROR_NOT_EXIST) {
+        context->result = CM_SUCCESS;
+    }
+}
+
+static void UninstallAppCertComplete(napi_env env, UninstallAppCertAsyncContext context)
+{
+    napi_value result[RESULT_NUMBER] = { nullptr };
+    if (context->result == CM_SUCCESS) {
+        NAPI_CALL_RETURN_VOID(env, napi_create_uint32(env, 0, &result[0]));
+        NAPI_CALL_RETURN_VOID(env, napi_get_undefined(env, &result[1]));
+        if (context->metricsReport != nullptr) {
+            context->metricsReport->Finish(CM_SUCCESS);
+        }
+    } else {
+        result[0] = GenerateBusinessError(env, context->result, context->metricsReport.get());
+        NAPI_CALL_RETURN_VOID(env, napi_get_undefined(env, &result[1]));
+    }
+    if (context->deferred != nullptr) {
+        GeneratePromise(env, context->deferred, context->result, result, CM_ARRAY_SIZE(result));
+    } else {
+        GenerateCallback(env, context->callback, result, CM_ARRAY_SIZE(result), context->result);
+    }
+}
+
+static void UninstallAppCertComplete(napi_env env, napi_status status, void *data)
+{
+    UninstallAppCertAsyncContext context = static_cast<UninstallAppCertAsyncContext>(data);
+    UninstallAppCertComplete(env, context);
+    DeleteUninstallAppCertAsyncContext(env, context);
+}
+
+napi_value UninstallAppCertAsyncWork(napi_env env, UninstallAppCertAsyncContext &asyncContext)
 {
     napi_value promise = nullptr;
     GenerateNapiPromise(env, asyncContext->callback, &asyncContext->deferred, &promise);
@@ -111,38 +151,16 @@ napi_value UninstallAppCertAsyncWork(napi_env env, UninstallAppCertAsyncContext 
         env,
         nullptr,
         resourceName,
-        [](napi_env env, void *data) {
-            UninstallAppCertAsyncContext context = static_cast<UninstallAppCertAsyncContext>(data);
-            context->result = CmUninstallAppCert(context->keyUri, context->store);
-            if (context->store == APPLICATION_PRIVATE_CERTIFICATE_STORE && context->result == CMR_ERROR_NOT_EXIST) {
-                context->result = CM_SUCCESS;
-            }
-        },
-        [](napi_env env, napi_status status, void *data) {
-            UninstallAppCertAsyncContext context = static_cast<UninstallAppCertAsyncContext>(data);
-            napi_value result[RESULT_NUMBER] = { nullptr };
-            if (context->result == CM_SUCCESS) {
-                NAPI_CALL_RETURN_VOID(env, napi_create_uint32(env, 0, &result[0]));
-                NAPI_CALL_RETURN_VOID(env, napi_get_undefined(env, &result[1]));
-            } else {
-                result[0] = GenerateBusinessError(env, context->result);
-                NAPI_CALL_RETURN_VOID(env, napi_get_undefined(env, &result[1]));
-            }
-            if (context->deferred != nullptr) {
-                GeneratePromise(env, context->deferred, context->result, result, CM_ARRAY_SIZE(result));
-            } else {
-                GenerateCallback(env, context->callback, result, CM_ARRAY_SIZE(result), context->result);
-            }
-            DeleteUninstallAppCertAsyncContext(env, context);
-        },
+        UninstallAppCertExecute,
+        UninstallAppCertComplete,
         static_cast<void *>(asyncContext),
         &asyncContext->asyncWork));
 
     napi_status status = napi_queue_async_work(env, asyncContext->asyncWork);
     if (status != napi_ok) {
         GET_AND_THROW_LAST_ERROR((env));
-        DeleteUninstallAppCertAsyncContext(env, asyncContext);
         CM_LOG_E("could not queue async work");
+        DeferredResolveUndefined(env, asyncContext->deferred);
         return nullptr;
     }
 
@@ -167,9 +185,24 @@ napi_value CMNapiUninstallAppCertCommon(napi_env env, napi_callback_info info, u
         DeleteUninstallAppCertAsyncContext(env, context);
         return nullptr;
     }
+
+    // Pick the JS interface name based on the store, then start the histogram.
+    const char *jsName = "uninstallAppCertificate";
+    if (store == APPLICATION_CERTIFICATE_STORE) {
+        jsName = "uninstallPublicCertificate";
+    } else if (store == APPLICATION_PRIVATE_CERTIFICATE_STORE) {
+        jsName = "uninstallPrivateCertificate";
+    } else if (store == APPLICATION_SYSTEM_CERTIFICATE_STORE) {
+        jsName = "uninstallSystemAppCertificate";
+    }
+    auto report = std::make_shared<OHOS::Security::CertManager::CmMetricsReport>(jsName);
+    report->Start();
+    context->metricsReport = report;
+
     result = UninstallAppCertAsyncWork(env, context);
     if (result == nullptr) {
         CM_LOG_E("could not start async work");
+        report->Finish(INNER_FAILURE);
         DeleteUninstallAppCertAsyncContext(env, context);
         return nullptr;
     }

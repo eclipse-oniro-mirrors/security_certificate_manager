@@ -15,6 +15,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
+
 #include "cm_log.h"
 
 #include "securec.h"
@@ -644,9 +646,11 @@ HWTEST_F(CmLogTest, CmIpcClientTest026, TestSize.Level0)
     struct CmBlob certUri = { sizeof(certUriData), certUriData };
 
     uint8_t outDataBuf[DEFAULT_SIZE] = {0};
-    struct CmBlob outData = { sizeof(outDataBuf), outDataBuf }; /* invalid certInfo */
+    struct CmBlob outData = { sizeof(outDataBuf), outDataBuf }; /* cert file empty */
 
     int32_t ret = CmCertificateInfoUnpackFromService(&outData, &certUri, &certInfoStr);
+    /* a zero-size certData blob means the service found an empty cert file;
+     * the client keeps rejecting it like the old local X509 parse did */
     EXPECT_NE(ret, CM_SUCCESS);
 }
 
@@ -1053,6 +1057,382 @@ HWTEST_F(CmLogTest, CmIpcClientTest044, TestSize.Level0)
     uint32_t cnt = 1;
     ret = CmParamSetToParams(paramSet, params, cnt);
     EXPECT_EQ(ret, CMR_ERROR_PARAM_NOT_EXIST);
+}
+
+/**
+* @tc.name: CmIpcClientTest045
+* @tc.desc: TestIpcClient: CmParamSetToParams - CM_TAG_TYPE_UINT normal path
+* @tc.type: FUNC
+*/
+HWTEST_F(CmLogTest, CmIpcClientTest045, TestSize.Level0)
+{
+    struct CmParamSet *paramSet = nullptr;
+    int32_t ret = CmInitParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    uint32_t storeVal = 42;
+    struct CmParam param = { .tag = CM_TAG_PARAM0_UINT32, .uint32Param = storeVal };
+    ret = CmAddParams(paramSet, &param, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    ret = CmBuildParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    uint32_t outVal = 0;
+    struct CmParamOut params[] = {
+        { .tag = CM_TAG_PARAM0_UINT32, .uint32Param = &outVal },
+    };
+    ret = CmParamSetToParams(paramSet, params, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    EXPECT_EQ(outVal, storeVal);
+
+    CmFreeParamSet(&paramSet);
+}
+
+/**
+* @tc.name: CmIpcClientTest046
+* @tc.desc: TestIpcClient: CmParamSetToParams - CM_TAG_TYPE_BOOL normal path
+* @tc.type: FUNC
+*/
+HWTEST_F(CmLogTest, CmIpcClientTest046, TestSize.Level0)
+{
+    struct CmParamSet *paramSet = nullptr;
+    int32_t ret = CmInitParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    bool boolVal = true;
+    struct CmParam param = { .tag = CM_TAG_PARAM0_BOOL, .boolParam = boolVal };
+    ret = CmAddParams(paramSet, &param, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    ret = CmBuildParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    bool outVal = false;
+    struct CmParamOut params[] = {
+        { .tag = CM_TAG_PARAM0_BOOL, .boolParam = &outVal },
+    };
+    ret = CmParamSetToParams(paramSet, params, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    EXPECT_EQ(outVal, true);
+
+    CmFreeParamSet(&paramSet);
+}
+
+/**
+* @tc.name: CmIpcClientTest047
+* @tc.desc: TestIpcClient: CmParamSetToParams - CM_TAG_TYPE_BYTES normal path
+* @tc.type: FUNC
+*/
+HWTEST_F(CmLogTest, CmIpcClientTest047, TestSize.Level0)
+{
+    struct CmParamSet *paramSet = nullptr;
+    int32_t ret = CmInitParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    uint8_t bufData[] = "test_data";
+    struct CmParam param = {
+        .tag = CM_TAG_PARAM0_BUFFER,
+        .blob = { sizeof(bufData), bufData }
+    };
+    ret = CmAddParams(paramSet, &param, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    ret = CmBuildParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    struct CmBlob outBlob = { 0, nullptr };
+    struct CmParamOut params[] = {
+        { .tag = CM_TAG_PARAM0_BUFFER, .blob = &outBlob },
+    };
+    ret = CmParamSetToParams(paramSet, params, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    EXPECT_EQ(outBlob.size, sizeof(bufData));
+
+    CmFreeParamSet(&paramSet);
+}
+
+/**
+* @tc.name: CmIpcClientTest048
+* @tc.desc: TestIpcClient: CmParamSetToParams - CM_TAG_TYPE_INT normal path
+* @tc.type: FUNC
+*/
+HWTEST_F(CmLogTest, CmIpcClientTest048, TestSize.Level0)
+{
+    struct CmParamSet *paramSet = nullptr;
+    int32_t ret = CmInitParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    int32_t intVal = -123;
+    /* Use a tag with CM_TAG_TYPE_INT type bits - construct manually since no enum exists */
+    uint32_t intTag = CM_TAG_TYPE_INT | 30006;
+    struct CmParam param = { .tag = intTag, .int32Param = intVal };
+    ret = CmAddParams(paramSet, &param, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    ret = CmBuildParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    int32_t outVal = 0;
+    struct CmParamOut params[] = {
+        { .tag = intTag, .int32Param = &outVal },
+    };
+    ret = CmParamSetToParams(paramSet, params, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    EXPECT_EQ(outVal, intVal);
+
+    CmFreeParamSet(&paramSet);
+}
+
+/**
+* @tc.name: CmIpcClientTest049
+* @tc.desc: TestIpcClient: CmParamSetToParams - CM_TAG_TYPE_ULONG normal path
+* @tc.type: FUNC
+*/
+HWTEST_F(CmLogTest, CmIpcClientTest049, TestSize.Level0)
+{
+    struct CmParamSet *paramSet = nullptr;
+    int32_t ret = CmInitParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    uint64_t ulongVal = 0x123456789ABCDEFULL;
+    uint32_t ulongTag = CM_TAG_TYPE_ULONG | 30007;
+    struct CmParam param = { .tag = ulongTag, .uint64Param = ulongVal };
+    ret = CmAddParams(paramSet, &param, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    ret = CmBuildParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    uint64_t outVal = 0;
+    struct CmParamOut params[] = {
+        { .tag = ulongTag, .uint64Param = &outVal },
+    };
+    ret = CmParamSetToParams(paramSet, params, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    EXPECT_EQ(outVal, ulongVal);
+
+    CmFreeParamSet(&paramSet);
+}
+
+/**
+* @tc.name: CmIpcClientTest050
+* @tc.desc: TestIpcClient: CmParamSetToParams - invalid tag type (default branch)
+* @tc.type: FUNC
+*/
+HWTEST_F(CmLogTest, CmIpcClientTest050, TestSize.Level0)
+{
+    struct CmParamSet *paramSet = nullptr;
+    int32_t ret = CmInitParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    /* Use an invalid tag type (0 << 28 = CM_TAG_TYPE_INVALID) */
+    uint32_t invalidTag = CM_TAG_TYPE_INVALID | 30001;
+    struct CmParam param = { .tag = invalidTag, .uint32Param = 42 };
+    ret = CmAddParams(paramSet, &param, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    ret = CmBuildParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    uint32_t outVal = 0;
+    struct CmParamOut params[] = {
+        { .tag = invalidTag, .uint32Param = &outVal },
+    };
+    ret = CmParamSetToParams(paramSet, params, 1);
+    EXPECT_EQ(ret, CMR_ERROR_INVALID_PARAMSET_ARG);
+
+    CmFreeParamSet(&paramSet);
+}
+
+/**
+* @tc.name: CmIpcClientTest051
+* @tc.desc: TestIpcClient: CmParamSetToParams - null blob param (CM_PARAM_BUFFER_NULL_INTERVAL path)
+* @tc.type: FUNC
+*/
+HWTEST_F(CmLogTest, CmIpcClientTest051, TestSize.Level0)
+{
+    struct CmParamSet *paramSet = nullptr;
+    int32_t ret = CmInitParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    /* Add a NULL blob param using CM_TAG_PARAM0_NULL tag */
+    uint8_t tmpData = 0;
+    struct CmParam param = {
+        .tag = CM_TAG_PARAM0_NULL,
+        .blob = { sizeof(tmpData), &tmpData }
+    };
+    ret = CmAddParams(paramSet, &param, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    ret = CmBuildParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    /* Request CM_TAG_PARAM0_BUFFER - since it doesn't exist, GetNullBlobParam is called
+       which looks for CM_TAG_PARAM0_NULL tag */
+    struct CmBlob outBlob = { 100, (uint8_t*)"dummy" };
+    struct CmParamOut params[] = {
+        { .tag = CM_TAG_PARAM0_BUFFER, .blob = &outBlob },
+    };
+    ret = CmParamSetToParams(paramSet, params, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    EXPECT_EQ(outBlob.size, 0);
+    EXPECT_EQ(outBlob.data, nullptr);
+
+    CmFreeParamSet(&paramSet);
+}
+
+/**
+* @tc.name: CmIpcClientTest052
+* @tc.desc: TestIpcClient: CmParamSetToParams - null blob param with non-BYTES tag (error path)
+* @tc.type: FUNC
+*/
+HWTEST_F(CmLogTest, CmIpcClientTest052, TestSize.Level0)
+{
+    struct CmParamSet *paramSet = nullptr;
+    int32_t ret = CmInitParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    ret = CmBuildParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    /* Request a UINT32 tag that doesn't exist in paramSet - GetNullBlobParam is called
+       but tag type is not CM_TAG_TYPE_BYTES, so returns CMR_ERROR_PARAM_NOT_EXIST */
+    uint32_t outVal = 0;
+    struct CmParamOut params[] = {
+        { .tag = CM_TAG_PARAM0_UINT32, .uint32Param = &outVal },
+    };
+    ret = CmParamSetToParams(paramSet, params, 1);
+    EXPECT_EQ(ret, CMR_ERROR_PARAM_NOT_EXIST);
+
+    CmFreeParamSet(&paramSet);
+}
+
+/**
+* @tc.name: CmIpcClientTest053
+* @tc.desc: TestIpcClient: CmParamSetToParams - null blob param but NULL tag not found
+* @tc.type: FUNC
+*/
+HWTEST_F(CmLogTest, CmIpcClientTest053, TestSize.Level0)
+{
+    struct CmParamSet *paramSet = nullptr;
+    int32_t ret = CmInitParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    /* Add a UINT32 param so paramSet is non-empty */
+    uint32_t storeVal = 42;
+    struct CmParam param = { .tag = CM_TAG_PARAM0_UINT32, .uint32Param = storeVal };
+    ret = CmAddParams(paramSet, &param, 1);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    ret = CmBuildParamSet(&paramSet);
+    EXPECT_EQ(ret, CM_SUCCESS);
+
+    /* Request CM_TAG_PARAM0_BUFFER which doesn't exist, and CM_TAG_PARAM0_NULL also doesn't exist */
+    struct CmBlob outBlob = { 0, nullptr };
+    struct CmParamOut params[] = {
+        { .tag = CM_TAG_PARAM0_BUFFER, .blob = &outBlob },
+    };
+    ret = CmParamSetToParams(paramSet, params, 1);
+    EXPECT_EQ(ret, CMR_ERROR_PARAM_NOT_EXIST);
+
+    CmFreeParamSet(&paramSet);
+}
+
+static const char *TEST_INFO_SUBJECT_NAME = "CN=CmTestSubject,OU=CmTestUnit,O=CmTestOrg";
+static const char *TEST_INFO_ISSUER_NAME = "CN=CmTestIssuer,OU=CmTestUnit,O=CmTestOrg";
+static const char *TEST_INFO_SERIAL = "00A1B2C3D4";
+static const char *TEST_INFO_NOT_BEFORE = "2026-01-01";
+static const char *TEST_INFO_NOT_AFTER = "2036-01-01";
+static const char *TEST_INFO_FINGERPRINT = "AA:BB:CC:DD:EE:FF";
+
+/* append one wire-format string blob: [u32 size][data padded to ALIGN_SIZE] */
+static int32_t AppendStrBlob(struct CmBlob *outBlob, uint32_t *offset, const char *str)
+{
+    uint32_t len = strlen(str) + 1; /* blob carries the NUL terminator */
+    if (memcpy_s(outBlob->data + *offset, outBlob->size - *offset, &len, sizeof(len)) != EOK) {
+        return CM_FAILURE;
+    }
+    *offset += sizeof(len);
+    if (memcpy_s(outBlob->data + *offset, outBlob->size - *offset, str, len) != EOK) {
+        return CM_FAILURE;
+    }
+    *offset += ALIGN_SIZE(len);
+    return CM_SUCCESS;
+}
+
+/**
+* @tc.name: CmIpcClientTest054
+* @tc.desc: TestIpcClient: CmCertificateInfoUnpackFromService with the six service-parsed fields
+* @tc.type: FUNC
+* @tc.require: AR000H0MIA /SR000H09NA
+*/
+HWTEST_F(CmLogTest, CmIpcClientTest054, TestSize.Level0)
+{
+    struct CertInfo certInfoStr;
+    (void)memset_s(&certInfoStr, sizeof(certInfoStr), 0, sizeof(certInfoStr));
+
+    uint8_t certInfoData[DEFAULT_SIZE] = {0};
+    certInfoStr.certInfo.size = sizeof(certInfoData);
+    certInfoStr.certInfo.data = certInfoData;
+
+    uint8_t certUriData[] = "oh:t=ak;o=Test054;a=100;u=100";
+    struct CmBlob certUri = { sizeof(certUriData), certUriData };
+
+    uint8_t outDataBuf[DEFAULT_SIZE] = {0};
+    struct CmBlob outData = { sizeof(outDataBuf), outDataBuf };
+
+    /* legacy layout: certData + status(1) + alias, then the six new fields */
+    struct CertInfoLen infoLen = { false, 0, false, 0, true, 1, false, 0, true, 8 };
+    int32_t ret = ConstructCertBuf(&infoLen, &outData);
+    ASSERT_EQ(ret, CM_SUCCESS);
+
+    uint32_t offset = outData.size;
+    outData.size = sizeof(outDataBuf); /* restore capacity: ConstructCertBuf shrank it */
+    ret = AppendStrBlob(&outData, &offset, TEST_INFO_SUBJECT_NAME);
+    ASSERT_EQ(ret, CM_SUCCESS);
+    ret = AppendStrBlob(&outData, &offset, TEST_INFO_ISSUER_NAME);
+    ASSERT_EQ(ret, CM_SUCCESS);
+    ret = AppendStrBlob(&outData, &offset, TEST_INFO_SERIAL);
+    ASSERT_EQ(ret, CM_SUCCESS);
+    ret = AppendStrBlob(&outData, &offset, TEST_INFO_NOT_BEFORE);
+    ASSERT_EQ(ret, CM_SUCCESS);
+    ret = AppendStrBlob(&outData, &offset, TEST_INFO_NOT_AFTER);
+    ASSERT_EQ(ret, CM_SUCCESS);
+    ret = AppendStrBlob(&outData, &offset, TEST_INFO_FINGERPRINT);
+    ASSERT_EQ(ret, CM_SUCCESS);
+    outData.size = offset;
+
+    ret = CmCertificateInfoUnpackFromService(&outData, &certUri, &certInfoStr);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    EXPECT_STREQ(certInfoStr.subjectName, TEST_INFO_SUBJECT_NAME);
+    EXPECT_STREQ(certInfoStr.issuerName, TEST_INFO_ISSUER_NAME);
+    EXPECT_STREQ(certInfoStr.serial, TEST_INFO_SERIAL);
+    EXPECT_STREQ(certInfoStr.notBefore, TEST_INFO_NOT_BEFORE);
+    EXPECT_STREQ(certInfoStr.notAfter, TEST_INFO_NOT_AFTER);
+    EXPECT_STREQ(certInfoStr.fingerprintSha256, TEST_INFO_FINGERPRINT);
+    EXPECT_FALSE(certInfoStr.status); /* status 1 means the cert is disabled */
+}
+
+/**
+* @tc.name: CmIpcClientTest055
+* @tc.desc: TestIpcClient: CmCertificateInfoUnpackFromService without the six new fields
+* @tc.type: FUNC
+* @tc.require: AR000H0MIA /SR000H09NA
+*/
+HWTEST_F(CmLogTest, CmIpcClientTest055, TestSize.Level0)
+{
+    struct CertInfo certInfoStr;
+    (void)memset_s(&certInfoStr, sizeof(certInfoStr), 0, sizeof(certInfoStr));
+
+    uint8_t certInfoData[DEFAULT_SIZE] = {0};
+    certInfoStr.certInfo.size = sizeof(certInfoData);
+    certInfoStr.certInfo.data = certInfoData;
+
+    uint8_t certUriData[] = "oh:t=ak;o=Test055;a=100;u=100";
+    struct CmBlob certUri = { sizeof(certUriData), certUriData };
+
+    uint8_t outDataBuf[DEFAULT_SIZE] = {0};
+    struct CmBlob outData = { sizeof(outDataBuf), outDataBuf };
+
+    /* legacy 3-field layout only: the subjectName read runs out of buffer */
+    struct CertInfoLen infoLen = { false, 0, false, 0, true, 0, false, 0, true, 4 };
+    int32_t ret = ConstructCertBuf(&infoLen, &outData);
+    ASSERT_EQ(ret, CM_SUCCESS);
+
+    ret = CmCertificateInfoUnpackFromService(&outData, &certUri, &certInfoStr);
+    EXPECT_NE(ret, CM_SUCCESS);
 }
 }
 // end of namespace

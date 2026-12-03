@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -25,13 +25,16 @@
 
 namespace OHOS::Security::CertManager::Ani {
 using namespace OHOS::AbilityRuntime;
+static int32_t g_requestCode = 1;
+static std::mutex g_requestCodeLock;
 
 CmAniUIExtensionCallback::CmAniUIExtensionCallback(ani_vm *vm, std::shared_ptr<AbilityContext> context,
-    ani_ref aniCallback)
+    ani_ref aniCallback, std::shared_ptr<CmMetricsReport> metricsReport)
 {
     this->vm = vm;
     this->context = context;
     this->aniCallback = aniCallback;
+    this->metricsReport = metricsReport;
 }
 
 CmAniUIExtensionCallback::~CmAniUIExtensionCallback() {}
@@ -52,6 +55,35 @@ ani_object CmAniUIExtensionCallback::GetDefaultResult(ani_env *env)
     return reinterpret_cast<ani_object>(nullRef);
 }
 
+// Build the BusinessError object to forward back to JS. Returns true on success.
+static bool BuildInvokeBusinessError(ani_env *env, int32_t code, ani_object &businessError)
+{
+    if (code != CM_SUCCESS) {
+        CM_LOG_E("invokeCallback with error, code: %d", code);
+        businessError = GetDialogAniErrorResult(env, code);
+        return businessError != nullptr;
+    }
+    int32_t ret = AniUtils::GenerateBusinessError(env, CM_SUCCESS, "", businessError);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("generate businessError failed.");
+        return false;
+    }
+    return true;
+}
+
+// Release the callback resources: global ref + detach env. Logs but does not propagate.
+static void ReleaseInvokeResources(ani_env *env, ani_ref aniCallback, ani_vm *vm)
+{
+    ani_status status = env->GlobalReference_Delete(aniCallback);
+    if (status != ANI_OK) {
+        CM_LOG_E("delete global reference failed. status = %d", static_cast<int32_t>(status));
+    }
+    status = DetachCurrentThreadEnv(vm);
+    if (status != ANI_OK) {
+        CM_LOG_E("DetachCurrentThreadEnv failed. status = %d", static_cast<int32_t>(status));
+    }
+}
+
 void CmAniUIExtensionCallback::invokeCallback(ani_env *env, const int32_t code, ani_object result)
 {
     CM_LOG_D("CmAniUIExtensionCallback::invokeCallback");
@@ -63,7 +95,13 @@ void CmAniUIExtensionCallback::invokeCallback(ani_env *env, const int32_t code, 
         }
         this->isReleased = true;
     }
-    if (this->context != nullptr) {
+    // In async scenarios, the histogram report fires when the callback completes.
+    // Dialog context: convert via TransformDialogErrorCode to match the JS-side
+    // ErrorCode contract.
+    if (this->metricsReport != nullptr) {
+        this->metricsReport->Finish(TransformDialogErrorCode(code));
+    }
+    if (this->context != nullptr && this->sessionId != 0) {
         auto uiContent = this->context->GetUIContent();
         if (uiContent != nullptr) {
             CM_LOG_D("close ModalUIExtension");
@@ -71,37 +109,20 @@ void CmAniUIExtensionCallback::invokeCallback(ani_env *env, const int32_t code, 
         }
     }
 
-    int32_t ret;
     ani_object businessError{};
-    if (code != CM_SUCCESS) {
-        CM_LOG_E("invokeCallback with error, code: %d", code);
-        businessError = GetDialogAniErrorResult(env, code);
-        if (businessError == nullptr) {
-            CM_LOG_E("get businessError failed.");
-            return;
-        }
-    } else {
-        ret = AniUtils::GenerateBusinessError(env, CM_SUCCESS, "", businessError);
-        if (ret != CM_SUCCESS) {
-            CM_LOG_E("generate businessError failed.");
-            return;
-        }
+    if (!BuildInvokeBusinessError(env, code, businessError)) {
+        ReleaseInvokeResources(env, this->aniCallback, this->vm);
+        return;
     }
 
     ani_status status = env->Object_CallMethodByName_Void(reinterpret_cast<ani_object>(this->aniCallback), "invoke",
         "C{@ohos.base.BusinessError}Y:", businessError, result);
     if (status != ANI_OK) {
         CM_LOG_E("invoke callback failed. status = %d", static_cast<int32_t>(status));
+        ReleaseInvokeResources(env, this->aniCallback, this->vm);
         return;
     }
-    if ((status = env->GlobalReference_Delete(this->aniCallback)) != ANI_OK) {
-        CM_LOG_E("delete global reference failed. status = %d", static_cast<int32_t>(status));
-    }
-    if ((status = DetachCurrentThreadEnv(this->vm)) != ANI_OK) {
-        CM_LOG_E("DetachCurrentThreadEnv failed. status = %d", static_cast<int32_t>(status));
-        return;
-    }
-    return;
+    ReleaseInvokeResources(env, this->aniCallback, this->vm);
 }
 
 void CmAniUIExtensionCallback::OnRelease(const int32_t releaseCode)
@@ -167,8 +188,9 @@ void CmAniUIExtensionCallback::OnDestroy()
 CmAniUIExtensionCallbackString::CmAniUIExtensionCallbackString(
     ani_vm *vm,
     std::shared_ptr<AbilityContext> context,
-    ani_ref aniCallback
-) : CmAniUIExtensionCallback(vm, context, aniCallback) {}
+    ani_ref aniCallback,
+    std::shared_ptr<CmMetricsReport> metricsReport
+) : CmAniUIExtensionCallback(vm, context, aniCallback, metricsReport) {}
 
 ani_object CmAniUIExtensionCallbackString::GetDefaultResult(ani_env *env)
 {
@@ -195,8 +217,9 @@ void CmAniUIExtensionCallbackString::OnReceive(const OHOS::AAFwk::WantParams &re
 CmAniUIExtensionCallbackCertReference::CmAniUIExtensionCallbackCertReference(
     ani_vm *vm,
     std::shared_ptr<AbilityContext> context,
-    ani_ref aniCallback
-) : CmAniUIExtensionCallback(vm, context, aniCallback) {}
+    ani_ref aniCallback,
+    std::shared_ptr<CmMetricsReport> metricsReport
+) : CmAniUIExtensionCallback(vm, context, aniCallback, metricsReport) {}
 
 ani_object CmAniUIExtensionCallbackCertReference::GetDefaultResult(ani_env *env)
 {
@@ -245,7 +268,7 @@ static bool CheckBasicPermission(void)
     return false;
 }
 
-int32_t StartUIExtensionAbility(std::shared_ptr<AbilityContext> context, OHOS::AAFwk::Want want,
+int32_t StartUIExtensionAbility(std::shared_ptr<AbilityContext> context, OHOS::AAFwk::Want& want,
     std::shared_ptr<CmAniUIExtensionCallback> uiExtCallback)
 {
     /*
@@ -254,7 +277,7 @@ int32_t StartUIExtensionAbility(std::shared_ptr<AbilityContext> context, OHOS::A
      */
     CM_LOG_D("begin StartUIExtensionAbility");
     if (!CheckBasicPermission()) {
-        CM_LOG_E("not has basic permission");
+        CM_LOG_E("lacks basic permission");
         return CMR_DIALOG_ERROR_PERMISSION_DENIED;
     }
 
@@ -289,6 +312,40 @@ int32_t StartUIExtensionAbility(std::shared_ptr<AbilityContext> context, OHOS::A
         return CMR_DIALOG_ERROR_PARAM_INVALID;
     }
     uiExtCallback->SetSessionId(sessionId);
+    return CM_SUCCESS;
+}
+
+int32_t StartUIAbility(std::shared_ptr<AbilityContext> context, OHOS::AAFwk::Want& want,
+    std::shared_ptr<CmAniUIExtensionCallback> uiExtCallback)
+{
+    if (!CheckBasicPermission()) {
+        CM_LOG_E("lacks basic permission");
+        return CMR_DIALOG_ERROR_PERMISSION_DENIED;
+    }
+
+    if (context == nullptr) {
+        CM_LOG_E("check context is nullptr");
+        return CMR_DIALOG_ERROR_PARAM_INVALID;
+    }
+
+    CM_LOG_I("begin StartUIAbility");
+
+    OHOS::AbilityRuntime::RuntimeTask task = [uiExtCallback](
+        const int32_t resultCode, const OHOS::AAFwk::Want& result, bool isInner) {
+            uiExtCallback->OnResult(resultCode, result);
+        };
+
+    {
+        std::lock_guard<std::mutex> lock(g_requestCodeLock);
+        if (g_requestCode <= 0) {
+            g_requestCode = 1;
+        }
+        int32_t ret = context->StartAbilityForResult(want, g_requestCode++, std::move(task));
+        if (ret != CM_SUCCESS) {
+            CM_LOG_I("StartUIAbility error, code: %d", ret);
+            return CMR_DIALOG_ERROR_START_UIABILITY_FAILED;
+        }
+    }
     return CM_SUCCESS;
 }
 }

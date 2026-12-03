@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -23,6 +23,7 @@
 #include "cm_mem.h"
 #include "cm_type.h"
 #include "cm_napi_common.h"
+#include "cm_metrics.h"
 
 namespace CMNapi {
 namespace {
@@ -63,7 +64,7 @@ napi_value GetAppCertListParseParams(
 
     if ((context->store != APPLICATION_PRIVATE_CERTIFICATE_STORE && argc != 0) ||
         (context->store == APPLICATION_PRIVATE_CERTIFICATE_STORE && argc > 1)) {
-        ThrowError(env, PARAM_ERROR, "arguments count invalid, arguments count need 0.");
+        ThrowError(env, PARAM_ERROR, "arguments count invalid, arguments count need 0.", context->metricsReport.get());
         CM_LOG_E("Missing parameter");
         return nullptr;
     }
@@ -72,7 +73,8 @@ napi_value GetAppCertListParseParams(
     if (index < argc) {
         int32_t ret = GetCallback(env, argv[index], context->callback);
         if (ret != CM_SUCCESS) {
-            ThrowError(env, PARAM_ERROR, "Get callback failed, callback must be a function.");
+            ThrowError(env, PARAM_ERROR, "Get callback failed, callback must be a function.",
+                context->metricsReport.get());
             CM_LOG_E("get callback function faild when getting application certificate list");
             return nullptr;
         }
@@ -88,6 +90,9 @@ napi_value GetAppCertListWriteResult(napi_env env, GetAppCertListAsyncContext co
     napi_value credentail = GenerateCredentialAbstractArray(env,
         context->credentialList->credentialAbstract, context->credentialList->credentialCount);
     if (credentail != nullptr) {
+        napi_set_named_property(env, result, CM_RESULT_PRPPERTY_CREDENTIAL_LIST.c_str(), credentail);
+    } else if (context->store == APPLICATION_CERTIFICATE_STORE) {
+        NAPI_CALL(env, napi_create_array(env, &credentail));
         napi_set_named_property(env, result, CM_RESULT_PRPPERTY_CREDENTIAL_LIST.c_str(), credentail);
     } else {
         NAPI_CALL(env, napi_get_undefined(env, &result));
@@ -109,15 +114,17 @@ static void GetAppCertListExecute(napi_env env, void *data)
     context->result = CmGetAppCertList(context->store, context->credentialList);
 }
 
-static void GetAppCertListComplete(napi_env env, napi_status status, void *data)
+static void GetAppCertListComplete(napi_env env, GetAppCertListAsyncContext context)
 {
-    GetAppCertListAsyncContext context = static_cast<GetAppCertListAsyncContext>(data);
     napi_value result[RESULT_NUMBER] = { nullptr };
     if (context->result == CM_SUCCESS) {
         NAPI_CALL_RETURN_VOID(env, napi_create_uint32(env, 0, &result[0]));
         result[1] = GetAppCertListWriteResult(env, context);
+        if (context->metricsReport != nullptr) {
+            context->metricsReport->Finish(CM_SUCCESS);
+        }
     } else {
-        result[0] = GenerateBusinessError(env, context->result);
+        result[0] = GenerateBusinessError(env, context->result, context->metricsReport.get());
         NAPI_CALL_RETURN_VOID(env, napi_get_undefined(env, &result[1]));
     }
     if (context->deferred != nullptr) {
@@ -125,11 +132,17 @@ static void GetAppCertListComplete(napi_env env, napi_status status, void *data)
     } else {
         GenerateCallback(env, context->callback, result, CM_ARRAY_SIZE(result), context->result);
     }
+}
+
+static void GetAppCertListComplete(napi_env env, napi_status status, void *data)
+{
+    GetAppCertListAsyncContext context = static_cast<GetAppCertListAsyncContext>(data);
+    GetAppCertListComplete(env, context);
     DeleteGetAppCertListAsyncContext(env, context);
     CM_LOG_D("get app cert list end");
 }
 
-napi_value GetAppCertListAsyncWork(napi_env env, GetAppCertListAsyncContext asyncContext)
+napi_value GetAppCertListAsyncWork(napi_env env, GetAppCertListAsyncContext &asyncContext)
 {
     napi_value promise = nullptr;
     GenerateNapiPromise(env, asyncContext->callback, &asyncContext->deferred, &promise);
@@ -149,8 +162,8 @@ napi_value GetAppCertListAsyncWork(napi_env env, GetAppCertListAsyncContext asyn
     napi_status napiStatus = napi_queue_async_work(env, asyncContext->asyncWork);
     if (napiStatus != napi_ok) {
         GET_AND_THROW_LAST_ERROR((env));
-        DeleteGetAppCertListAsyncContext(env, asyncContext);
         CM_LOG_E("get app cert list could not queue async work");
+        DeferredResolveUndefined(env, asyncContext->deferred);
         return nullptr;
     }
     return promise;
@@ -171,23 +184,31 @@ static void GetCallingAppCertListExecute(napi_env env, void *data)
     mcontext->result = CmCallingGetAppCertList(mcontext->store, mcontext->credentialList);
 }
 
-static void GetCallingAppCertListComplete(napi_env env, napi_status status, void *data)
+static void GetCallingAppCertListComplete(napi_env env, GetAppCertListAsyncContext mcontext)
 {
-    GetAppCertListAsyncContext mcontext = static_cast<GetAppCertListAsyncContext>(data);
     napi_value res[RESULT_NUMBER] = { nullptr };
     if (mcontext->result == CM_SUCCESS) {
         NAPI_CALL_RETURN_VOID(env, napi_create_uint32(env, 0, &res[0]));
         res[1] = GetAppCertListWriteResult(env, mcontext);
+        if (mcontext->metricsReport != nullptr) {
+            mcontext->metricsReport->Finish(CM_SUCCESS);
+        }
     } else {
-        res[0] = GenerateBusinessError(env, mcontext->result);
+        res[0] = GenerateBusinessError(env, mcontext->result, mcontext->metricsReport.get());
         NAPI_CALL_RETURN_VOID(env, napi_get_undefined(env, &res[1]));
     }
     GeneratePromise(env, mcontext->deferred, mcontext->result, res, CM_ARRAY_SIZE(res));
+}
+
+static void GetCallingAppCertListComplete(napi_env env, napi_status status, void *data)
+{
+    GetAppCertListAsyncContext mcontext = static_cast<GetAppCertListAsyncContext>(data);
+    GetCallingAppCertListComplete(env, mcontext);
     DeleteGetAppCertListAsyncContext(env, mcontext);
     CM_LOG_D("get calling app cert list end");
 }
 
-napi_value GetCallingAppCertListAsyncWork(napi_env env, GetAppCertListAsyncContext asyncContext)
+napi_value GetCallingAppCertListAsyncWork(napi_env env, GetAppCertListAsyncContext &asyncContext)
 {
     napi_value promise = nullptr;
     NAPI_CALL(env, napi_create_promise(env, &asyncContext->deferred, &promise));
@@ -207,8 +228,8 @@ napi_value GetCallingAppCertListAsyncWork(napi_env env, GetAppCertListAsyncConte
     napi_status status = napi_queue_async_work(env, asyncContext->asyncWork);
     if (status != napi_ok) {
         GET_AND_THROW_LAST_ERROR((env));
-        DeleteGetAppCertListAsyncContext(env, asyncContext);
         CM_LOG_E("get calling app cert list could not queue async work");
+        DeferredResolveUndefined(env, asyncContext->deferred);
         return nullptr;
     }
     return promise;
@@ -232,9 +253,24 @@ napi_value CMNapiGetAppCertListCommon(napi_env env, napi_callback_info info, uin
         DeleteGetAppCertListAsyncContext(env, context);
         return nullptr;
     }
+
+    // Pick the JS interface name based on the store, then start the histogram.
+    const char *jsName = "getAllAppCertificates";
+    if (store == APPLICATION_CERTIFICATE_STORE) {
+        jsName = "getAllPublicCertificates";
+    } else if (store == APPLICATION_PRIVATE_CERTIFICATE_STORE) {
+        jsName = "getAllAppPrivateCertificates";
+    } else if (store == APPLICATION_SYSTEM_CERTIFICATE_STORE) {
+        jsName = "getAllSystemAppCertificates";
+    }
+    auto report = std::make_shared<OHOS::Security::CertManager::CmMetricsReport>(jsName);
+    report->Start();
+    context->metricsReport = report;
+
     result = GetAppCertListAsyncWork(env, context);
     if (result == nullptr) {
         CM_LOG_E("could not start async work");
+        report->Finish(INNER_FAILURE);
         DeleteGetAppCertListAsyncContext(env, context);
         return nullptr;
     }
@@ -261,9 +297,18 @@ napi_value CMNapiGetCallingAppCertListCommon(napi_env env, napi_callback_info in
         DeleteGetAppCertListAsyncContext(env, context);
         return nullptr;
     }
+
+    // getCallingAppCertListCommon maps to the fixed JS interface name
+    // getPrivateCertificates.
+    auto report = std::make_shared<OHOS::Security::CertManager::CmMetricsReport>(
+        "getPrivateCertificates");
+    report->Start();
+    context->metricsReport = report;
+
     result = GetCallingAppCertListAsyncWork(env, context);
     if (result == nullptr) {
         CM_LOG_E("could not start async work");
+        report->Finish(INNER_FAILURE);
         DeleteGetAppCertListAsyncContext(env, context);
         return nullptr;
     }

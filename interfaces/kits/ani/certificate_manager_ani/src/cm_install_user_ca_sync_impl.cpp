@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,10 +19,11 @@
 #include "cert_manager_api.h"
 #include "cm_ani_common.h"
 #include "cm_result_builder.h"
+#include "securec.h"
 
 namespace OHOS::Security::CertManager::Ani {
 CmInstallUserCaSyncImpl::CmInstallUserCaSyncImpl(ani_env *env, ani_arraybuffer aniCertData,
-    ani_enum_item aniCertScope) : CertManagerAniImpl(env)
+    ani_enum_item aniCertScope) : CertManagerAniImpl(env, "installUserTrustedCertificateSync")
 {
     this->aniCertData = aniCertData;
     this->aniCertScope = aniCertScope;
@@ -89,6 +90,8 @@ int32_t CmInstallUserCaSyncImpl::UnpackResult()
 void CmInstallUserCaSyncImpl::OnFinish()
 {
     CM_FREE_BLOB(certUri);
+    (void)memset_s(this->certData.data, this->certData.size, 0, this->certData.size);
+    CM_FREE_BLOB(this->certData);
     return;
 }
 }

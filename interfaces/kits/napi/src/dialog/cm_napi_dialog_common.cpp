@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -44,6 +44,9 @@ using namespace OHOS::Security::AccessToken;
 static const char g_base64Table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 namespace CMNapi {
 namespace {
+static int32_t g_requestCode = 1;
+static std::mutex g_requestCodeLock;
+    
 constexpr int CM_MAX_DATA_LEN = 0x6400000; // The maximum length is 100M
 }  // namespace
 
@@ -60,7 +63,7 @@ static bool CheckBasicPermission(void)
 }
 
 void StartUIExtensionAbility(std::shared_ptr<CmUIExtensionRequestContext> asyncContext,
-    OHOS::AAFwk::Want want, std::shared_ptr<CmUIExtensionCallback> uiExtCallback)
+    OHOS::AAFwk::Want& want, std::shared_ptr<CmUIExtensionCallback> uiExtCallback)
 {
     /*
      * Before starting the UIExtension, the permission is verified for interception.
@@ -68,21 +71,24 @@ void StartUIExtensionAbility(std::shared_ptr<CmUIExtensionRequestContext> asyncC
      */
     if (!CheckBasicPermission()) {
         CM_LOG_E("not has basic permission");
-        ThrowError(asyncContext->env, HAS_NO_PERMISSION, DIALOG_NO_PERMISSION_MSG);
+        ThrowError(asyncContext->env, HAS_NO_PERMISSION, DIALOG_NO_PERMISSION_MSG,
+            asyncContext->metricsReport.get());
         return;
     }
 
-    CM_LOG_D("begin StartUIExtensionAbility");
+    CM_LOG_I("begin StartUIExtensionAbility");
     auto abilityContext = asyncContext->context;
     if (abilityContext == nullptr) {
         CM_LOG_E("abilityContext is null");
-        ThrowError(asyncContext->env, PARAM_ERROR, "abilityContext is null");
+        ThrowError(asyncContext->env, PARAM_ERROR, "abilityContext is null",
+            asyncContext->metricsReport.get());
         return;
     }
     auto uiContent = abilityContext->GetUIContent();
     if (uiContent == nullptr) {
         CM_LOG_E("uiContent is null");
-        ThrowError(asyncContext->env, PARAM_ERROR, "uiContent is null");
+        ThrowError(asyncContext->env, PARAM_ERROR, "uiContent is null",
+            asyncContext->metricsReport.get());
         return;
     }
 
@@ -104,9 +110,47 @@ void StartUIExtensionAbility(std::shared_ptr<CmUIExtensionRequestContext> asyncC
     CM_LOG_I("end CreateModalUIExtension");
     if (sessionId == 0) {
         CM_LOG_E("CreateModalUIExtension failed");
-        ThrowError(asyncContext->env, PARAM_ERROR, "CreateModalUIExtension failed");
+        ThrowError(asyncContext->env, PARAM_ERROR, "CreateModalUIExtension failed",
+            asyncContext->metricsReport.get());
+        return;
     }
     uiExtCallback->SetSessionId(sessionId);
+    return;
+}
+
+void StartUIAbility(std::shared_ptr<CmUIExtensionRequestContext> asyncContext,
+    OHOS::AAFwk::Want& want, std::shared_ptr<CmUIExtensionCallback> uiExtCallback)
+{
+    if (!CheckBasicPermission()) {
+        CM_LOG_E("not has basic permission");
+        ThrowError(asyncContext->env, HAS_NO_PERMISSION, DIALOG_NO_PERMISSION_MSG,
+            asyncContext->metricsReport.get());
+        return;
+    }
+    CM_LOG_I("begin StartUIAbility");
+    auto abilityContext = asyncContext->context;
+    if (abilityContext == nullptr) {
+        CM_LOG_E("get abilityContext failed");
+        ThrowError(asyncContext->env, PARAM_ERROR, "abilityContext is null", asyncContext->metricsReport.get());
+        return;
+    }
+
+    OHOS::AbilityRuntime::RuntimeTask task = [uiExtCallback](
+        const int32_t resultCode, const OHOS::AAFwk::Want& result, bool isInner) {
+            uiExtCallback->OnResult(resultCode, result);
+        };
+    {
+        std::lock_guard<std::mutex> lock(g_requestCodeLock);
+        if (g_requestCode <= 0) {
+            g_requestCode = 1;
+        }
+        int32_t ret = abilityContext->StartAbilityForResult(want, g_requestCode++, std::move(task));
+        if (ret != CM_SUCCESS) {
+            CM_LOG_I("StartUIAbility error, code: %d", ret);
+            ThrowError(asyncContext->env, DIALOG_ERROR_INSTALL_FAILED, "Start uiAbility failed",
+                asyncContext->metricsReport.get());
+        }
+    }
     return;
 }
 
@@ -118,10 +162,10 @@ static std::string EncodeBase64(const uint8_t *indata, const uint32_t length)
         return encodeStr;
     }
     int i = 0;
-    while (i < (int)length) {
-        unsigned int octeta = i < (int)length ? *(indata + (i++)) : 0;
-        unsigned int octetb = i < (int)length ? *(indata + (i++)) : 0;
-        unsigned int octetc = i < (int)length ? *(indata + (i++)) : 0;
+    while (i < static_cast<int>(length)) {
+        unsigned int octeta = i < static_cast<int>(length) ? *(indata + (i++)) : 0;
+        unsigned int octetb = i < static_cast<int>(length) ? *(indata + (i++)) : 0;
+        unsigned int octetc = i < static_cast<int>(length) ? *(indata + (i++)) : 0;
 
         unsigned int triple = (octeta << BYTE_SHIFT_16) + (octetb << BYTE_SHIFT_8) + octetc;
 
@@ -204,32 +248,37 @@ napi_value ParseBoolean(napi_env env, napi_value object, bool &status)
     return GetInt32(env, 0);
 }
 
-napi_value ParseString(napi_env env, napi_value obj, CmBlob *&blob)
+int32_t ParseString(napi_env env, napi_value obj, CmBlob *&blob)
 {
     napi_valuetype type = napi_undefined;
-    NAPI_CALL(env, napi_typeof(env, obj, &type));
-    if (type != napi_string) {
+    napi_status status = napi_typeof(env, obj, &type);
+    if (status != napi_ok || type != napi_string) {
         CM_LOG_E("the type of param is not string");
-        return nullptr;
+        return CMR_ERROR_INVALID_ARGUMENT;
     }
     size_t length = 0;
-    napi_status status = napi_get_value_string_utf8(env, obj, nullptr, 0, &length);
+    status = napi_get_value_string_utf8(env, obj, nullptr, 0, &length);
     if (status != napi_ok) {
         GET_AND_THROW_LAST_ERROR((env));
         CM_LOG_E("could not get string length");
-        return nullptr;
+        return CMR_ERROR_INVALID_ARGUMENT;
     }
 
-    if ((length == 0) || (length > CM_MAX_DATA_LEN)) {
-        CM_LOG_E("input string length is 0 or too large, length: %d", length);
-        return nullptr;
+    if (length == 0) {
+        CM_LOG_E("input string length is 0", length);
+        return CMR_ERROR_INVALID_ARGUMENT_LENGTH_ZERO;
+    }
+
+    if (length > CM_MAX_DATA_LEN) {
+        CM_LOG_E("input string length too large, length: %d", length);
+        return CMR_ERROR_INVALID_ARGUMENT_LENGTH_TOO_LARGE;
     }
 
     char *data = static_cast<char *>(CmMalloc(length + 1));
     if (data == nullptr) {
         napi_throw_error(env, nullptr, "could not alloc memory");
         CM_LOG_E("could not alloc memory");
-        return nullptr;
+        return CMR_ERROR_MALLOC_FAIL;
     }
     (void)memset_s(data, length + 1, 0, length + 1);
 
@@ -239,7 +288,7 @@ napi_value ParseString(napi_env env, napi_value obj, CmBlob *&blob)
         CmFree(data);
         GET_AND_THROW_LAST_ERROR((env));
         CM_LOG_E("could not get string");
-        return nullptr;
+        return CMR_ERROR_INVALID_ARGUMENT;
     }
 
     blob = static_cast<CmBlob *>(CmMalloc(sizeof(CmBlob)));
@@ -247,12 +296,12 @@ napi_value ParseString(napi_env env, napi_value obj, CmBlob *&blob)
         CmFree(data);
         napi_throw_error(env, nullptr, "could not alloc memory");
         CM_LOG_E("could not alloc memory");
-        return nullptr;
+        return CMR_ERROR_MALLOC_FAIL;
     }
     blob->data = reinterpret_cast<uint8_t *>(data);
     blob->size = static_cast<uint32_t>((length + 1) & UINT32_MAX);
 
-    return GetInt32(env, 0);
+    return CM_SUCCESS;
 }
 
 napi_value GetUint8ArrayToBase64Str(napi_env env, napi_value object, std::string &certArray)
@@ -353,7 +402,8 @@ int32_t TranformErrorCode(int32_t errorCode)
     return DIALOG_ERROR_GENERIC;
 }
 
-napi_value GenerateBusinessError(napi_env env, int32_t errorCode)
+napi_value GenerateBusinessError(napi_env env, int32_t errorCode,
+    OHOS::Security::CertManager::CmMetricsReport *metricsReport)
 {
     const char *errorMessage = GetJsErrorMsg(errorCode);
     if (errorMessage == nullptr) {
@@ -369,10 +419,18 @@ napi_value GenerateBusinessError(napi_env env, int32_t errorCode)
     napi_value businessErrorMsg = nullptr;
     NAPI_CALL(env, napi_create_error(env, nullptr, message, &businessErrorMsg));
     NAPI_CALL(env, napi_set_named_property(env, businessErrorMsg, BUSINESS_ERROR_PROPERTY_CODE.c_str(), code));
+    // Auto-record the histogram on the error path: when metricsReport is provided,
+    // emit Finish immediately so callers do not need to repeat the work after
+    // returning nullptr. The reported value is the JS-side ErrorCode, matching
+    // the JS contract.
+    if (metricsReport != nullptr) {
+        metricsReport->Finish(outputCode);
+    }
     return businessErrorMsg;
 }
 
-void ThrowError(napi_env env, int32_t errorCode, const std::string errMsg)
+void ThrowError(napi_env env, int32_t errorCode, const std::string errMsg,
+    OHOS::Security::CertManager::CmMetricsReport *metricsReport)
 {
     napi_value paramsError = nullptr;
     napi_value outCode = nullptr;
@@ -383,6 +441,23 @@ void ThrowError(napi_env env, int32_t errorCode, const std::string errMsg)
     NAPI_CALL_RETURN_VOID(env, napi_set_named_property(env, paramsError,
         BUSINESS_ERROR_PROPERTY_CODE.c_str(), outCode));
     NAPI_CALL_RETURN_VOID(env, napi_throw(env, paramsError));
+    // Auto-record the histogram on the error path: when metricsReport is provided,
+    // emit Finish immediately so callers do not need to repeat the work after
+    // returning nullptr.
+    if (metricsReport != nullptr) {
+        metricsReport->Finish(errorCode);
+    }
+}
+
+void ThrowBusinessError(napi_env env, int32_t errorCode,
+    OHOS::Security::CertManager::CmMetricsReport *metricsReport)
+{
+    const char *errorMessage = GetJsErrorMsg(errorCode);
+    if (errorMessage == nullptr) {
+        return;
+    }
+    int32_t outputCode = TranformErrorCode(errorCode);
+    ThrowError(env, outputCode, errorMessage, metricsReport);
 }
 
 void GeneratePromise(napi_env env, napi_deferred deferred, int32_t resultCode,
@@ -461,17 +536,150 @@ int32_t GetCallerLabelName(std::shared_ptr<CmUIExtensionRequestContext> asyncCon
         return CM_FAILURE;
     }
 
-    if (asyncContext->context->GetResourceManager() == nullptr) {
+    auto resMgr = asyncContext->context->GetResourceManager();
+    if (resMgr == nullptr) {
         CM_LOG_E("context get resourcemanager faild");
         return CMR_ERROR_NULL_POINTER;
     }
 
-    int32_t resCode = asyncContext->context->GetResourceManager()->GetStringById(bundleInfo.applicationInfo.labelId,
+    int32_t resCode = resMgr->GetStringById(bundleInfo.applicationInfo.labelId,
         asyncContext->labelName);
     if (resCode != CM_SUCCESS) {
         CM_LOG_E("getStringById is faild, resCode is %d", resCode);
         return CM_FAILURE;
     }
     return CM_SUCCESS;
+}
+
+int32_t ParseStringArray(napi_env env, napi_value object, std::vector<std::string> &stringVector)
+{
+    bool isArray = false;
+    napi_status status = napi_is_array(env, object, &isArray);
+    if ((status != napi_ok) || (!isArray)) {
+        CM_LOG_E("object is not array");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    uint32_t length = 0;
+    status = napi_get_array_length(env, object, &length);
+    if (status != napi_ok) {
+        CM_LOG_E("failed to get length");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    if (length == 0) {
+        CM_LOG_I("get length is 0");
+        return CM_SUCCESS;
+    }
+
+    for (uint32_t i = 0; i < length; ++i) {
+        napi_value element = nullptr;
+        if (napi_get_element(env, object, i, &element) != napi_ok) {
+            CM_LOG_E("failed to get %u-th element", i);
+            return CMR_ERROR_INVALID_ARGUMENT;
+        }
+        CmBlob *stringBlob = nullptr;
+        int32_t ret = ParseString(env, element, stringBlob);
+        if (ret == CMR_ERROR_INVALID_ARGUMENT_LENGTH_ZERO) {
+            stringVector.push_back("");
+            continue;
+        }
+        if (ret != CM_SUCCESS) {
+            return CMR_ERROR_INVALID_ARGUMENT;
+        }
+        std::string stringValue = "";
+        if (stringBlob->size > 1) {
+            stringValue.assign(reinterpret_cast<const char*>(stringBlob->data), stringBlob->size - 1);
+        }
+        
+        stringVector.push_back(stringValue);
+        CM_FREE_PTR(stringBlob->data);
+        CM_FREE_PTR(stringBlob);
+    }
+    return CM_SUCCESS;
+}
+
+int32_t ParseListUint8Array(napi_env env, napi_value object, std::vector<std::string> &base64Vector)
+{
+    bool isArray = false;
+    napi_status status = napi_is_array(env, object, &isArray);
+    if ((status != napi_ok) || (!isArray)) {
+        CM_LOG_E("object is not array");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    uint32_t length = 0;
+    status = napi_get_array_length(env, object, &length);
+    if (status != napi_ok) {
+        CM_LOG_E("failed to get length");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    if (length == 0) {
+        CM_LOG_I("get length is 0");
+        return CM_SUCCESS;
+    }
+
+    for (uint32_t i = 0; i < length; ++i) {
+        napi_value element = nullptr;
+        if (napi_get_element(env, object, i, &element) != napi_ok) {
+            CM_LOG_E("failed to get %u-th element", i);
+            return CMR_ERROR_INVALID_ARGUMENT;
+        }
+        std::string stringValue = "";
+        if (GetUint8ArrayToBase64Str(env, element, stringValue) == nullptr) {
+            CM_LOG_E("failed to parse %u-th element", i);
+        }
+        base64Vector.push_back(stringValue);
+    }
+    return CM_SUCCESS;
+}
+
+int32_t CheckSyscapReturnVoid(napi_env env, napi_value *result)
+{
+    if (env == nullptr) {
+        CM_LOG_E("check env is nullptr.");
+        return CM_FAILURE;
+    }
+    if (IsSupportDialogSyscap()) {
+        return CM_SUCCESS;
+    }
+    CM_LOG_E("capability not supported.");
+    napi_handle_scope scope = nullptr;
+    napi_open_handle_scope(env, &scope);
+    napi_status status;
+    do {
+        napi_deferred deferred = nullptr;
+        if ((status = napi_create_promise(env, &deferred, result)) != napi_ok || deferred == nullptr) {
+            CM_LOG_E("failed to create promise. ret = %d", static_cast<int32_t>(status));
+            break;
+        }
+        napi_value args = nullptr;
+        if ((status = napi_get_null(env, &args)) != napi_ok || args == nullptr) {
+            CM_LOG_E("failed to get null. ret = %d", static_cast<int32_t>(status));
+            break;
+        }
+        if ((status = napi_resolve_deferred(env, deferred, args)) != napi_ok) {
+            CM_LOG_E("failed to resolve promise. ret = %d", static_cast<int32_t>(status));
+            break;
+        }
+    } while (0);
+    if (status != napi_ok) {
+        ThrowError(env, DIALOG_ERROR_GENERIC, DIALOG_GENERIC_MSG);
+    }
+    if (scope != nullptr) {
+        napi_close_handle_scope(env, scope);
+    }
+    return CM_FAILURE;
+}
+
+int32_t CheckSyscapThrowError(napi_env env)
+{
+    if (env == nullptr) {
+        CM_LOG_E("check env is nullptr.");
+        return CM_FAILURE;
+    }
+    if (IsSupportDialogSyscap()) {
+        return CM_SUCCESS;
+    }
+    CM_LOG_E("capability not supported.");
+    ThrowError(env, DIALOG_ERROR_CAPABILITY_NOT_SUPPORTED, CAPABILITY_NOT_SUPPORTED_MSG);
+    return CM_FAILURE;
 }
 }  // namespace CertManagerNapi

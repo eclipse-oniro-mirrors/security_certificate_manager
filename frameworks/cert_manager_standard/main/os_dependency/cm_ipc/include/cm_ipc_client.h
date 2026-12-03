@@ -16,6 +16,7 @@
 #ifndef CM_CLIENT_IPC_H
 #define CM_CLIENT_IPC_H
 
+#include "cert_manager_api.h"
 #include "cm_request.h"
 #include "cm_type_inner.h"
 
@@ -25,6 +26,9 @@ extern "C"
 #endif
 
 int32_t CmClientGetCertList(const uint32_t store, struct CertList *certificateList);
+
+int32_t CmClientGetSystemTrustedCertList(enum CmCertAlgorithm certAlg,
+    struct CertList *certificateList, struct CmCertStoreInfo *certStoreInfo);
 
 int32_t CmClientGetCertInfo(const struct CmBlob *certUri, const uint32_t store,
     struct CertInfo *certificateInfo);
@@ -88,6 +92,27 @@ int32_t CmClientInstallSystemAppCert(const struct CmAppCertParam *certParam, str
 
 int32_t CmClientCheckAppPermission(const struct CmBlob *keyUri, uint32_t appUid,
     enum CmPermissionState *hasPermission, struct CmBlob *huksAlias);
+
+int32_t CmClientImportUkeyCert(const struct CmBlob *keyUri, const struct CmBlob *cert,
+    const struct UkeyInfo *ukeyInfo);
+
+int32_t CmClientSetCertManagerConfig(const struct CertManagerConfig *config);
+
+int32_t CmClientGetCertManagerConfig(const struct CmBlob *keysBlob, struct CertManagerConfig *config);
+
+int32_t CmClientOpenUkeyAuthDialog(const struct UkeyAuthRequest *ukeyAuthRequest,
+    CmUkeyAuthDialogResultCallback callback, void *userData);
+
+int32_t CmClientOpenUkeyAuthDialogForDriver(const struct UkeyAuthDialogInfo *dialogInfo,
+    const struct UkeyAuthRequest *ukeyAuthRequest, CmUkeyAuthDialogResultCallback callback,
+    void *userData);
+
+int32_t CmClientReportUkeyAuthResult(const struct CmBlob *requestId, int32_t resultCode);
+
+int32_t CmClientFindCertificate(const struct FindCertRequest *request, struct FindCertResult *result);
+
+int32_t CmClientSaveRevocationCache(const struct CmBlob *key, uint32_t type, const struct CmBlob *data,
+    int64_t expireTimeUTC);
 
 #ifdef __cplusplus
 }

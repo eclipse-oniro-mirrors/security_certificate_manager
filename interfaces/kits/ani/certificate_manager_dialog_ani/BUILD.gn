@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2025 Huawei Device Co., Ltd.
+# Copyright (c) 2025-2026 Huawei Device Co., Ltd.
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
@@ -17,6 +17,7 @@ import("//build/ohos.gni")
 
 ohos_shared_library("certmanager_dialog_ani") {
   branch_protector_ret = "pac_ret"
+  stack_protector_ret = true
   sanitize = {
     cfi = true
     cfi_cross_dso = true
@@ -28,7 +29,9 @@ ohos_shared_library("certmanager_dialog_ani") {
   }
   include_dirs = [
     "include",
+    "${cert_manager_root_dir}/frameworks/cert_manager_standard/main/common/include",
   ]
+  defines = []
   sources = [
     "./src/cm_dialog_ani.cpp",
     "./src/cm_open_dialog.cpp",
@@ -39,6 +42,9 @@ ohos_shared_library("certmanager_dialog_ani") {
     "./src/cm_open_auth_dialog.cpp",
     "./src/cm_open_auth_dialog_with_request.cpp",
     "./src/cm_open_ukey_auth_dialog.cpp",
+    "./src/cm_open_ukey_auth_dialog_sa_session.cpp",
+    "./src/cm_open_auth_dialog_for_ukey_provider.cpp",
+    "./src/cm_ukey_ani_request.cpp",
     "./src/cm_supports_ca_cert_dialog.cpp",
     "../../common/src/cm_dialog_api_common.cpp",
   ]
@@ -58,6 +64,9 @@ ohos_shared_library("certmanager_dialog_ani") {
     "ipc:ipc_single",
     "samgr:samgr_proxy",
     "runtime_core:libarkruntime",
+    "huks:libhukssdk",
+    "init:libbegetutil",
+    "node:node_header_notice",
   ]
   cflags_cc = [
     "-Wall",
@@ -67,6 +76,7 @@ ohos_shared_library("certmanager_dialog_ani") {
     "${cert_manager_root_dir}/frameworks/cert_manager_standard/main/common:libcert_manager_common_standard_static",
     "${cert_manager_root_dir}/interfaces/innerkits/cert_manager_standard/main:cert_manager_sdk",
     "${cert_manager_root_dir}/interfaces/kits/ani/cm_ani_common:cm_ani_common_static",
+    "${cert_manager_root_dir}/interfaces/kits/common/metrics:libcm_metrics_static",
   ]
 
   subsystem_name = "security"

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Huawei Device Co., Ltd.
+ * Copyright (c) 2024-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -31,9 +31,10 @@ native function openInstallCertificateDialogNative(
 ): NativeResult<void>;
 
 interface InstallDialogParams {
-  certType: certificateManagerDialog.CertificateType,
-  certScope: certificateManagerDialog.CertificateScope,
-  certStr: string,
+  certType: certificateManagerDialog.CertificateType;
+  certScope: certificateManagerDialog.CertificateScope;
+  certStr: string;
+  keystorePwd?: string;
 }
 
 native function openUninstallCertificateDialogNative(
@@ -55,14 +56,27 @@ native function openAuthorizeDialogNative(context: common.Context,
 
 native function openAuthorizeDialogWithReqNative(
   context: common.Context,
-  certTypes: Array<certificateManagerDialog.CertificateType>,
-  certPurpose: certificateManager.CertificatePurpose,
+  params: ReqestAuthDialogParams,
   callback: AsyncCallbackWrapper<certificateManagerDialog.CertReference>
 ): NativeResult<void>;
 
+export interface ReqestAuthDialogParams {
+  certTypes: Array<certificateManagerDialog.CertificateType>;
+  certPurpose: certificateManager.CertificatePurpose;
+  keyAlgIDs: Array<string>;
+  issuers: Array<string>;
+  uri: string;
+}
+
 native function openUkeyAuthDialogNative(
   context: common.Context,
-  keyUri: string,
+  ukeyAuthRequest: certificateManagerDialog.UkeyAuthRequest,
+  callback: AsyncCallbackWrapper<void>
+): NativeResult<void>;
+
+native function openAuthDialogForUkeyProviderNative(
+  dialogInfo: certificateManagerDialog.UkeyAuthDialogInfo,
+  ukeyAuthRequest: certificateManagerDialog.UkeyAuthRequest,
   callback: AsyncCallbackWrapper<void>
 ): NativeResult<void>;
 
@@ -91,8 +105,9 @@ class CertReferenceClass implements certificateManagerDialog.CertReference {
     keyUri: string = '';
 }
 
-export namespace certificateManagerDialog {
+const CRITERIA_MAX_SIZE: int = 20;
 
+export namespace certificateManagerDialog {
   static {
     loadLibrary("certmanager_dialog_ani.z");
   }
@@ -100,6 +115,9 @@ export namespace certificateManagerDialog {
   export interface AuthorizeRequest {
     certTypes: Array<CertificateType>;
     certPurpose?: certificateManager.CertificatePurpose;
+    keyAlgIDs?: Array<string>;
+    issuers?: Array<Uint8Array>;
+    uri?: string;
   }
 
   export interface CertReference {
@@ -108,7 +126,18 @@ export namespace certificateManagerDialog {
   }
 
   export interface UkeyAuthRequest {
-    keyUri: string
+    keyUri: string,
+    timeoutDuration?: int, /* auth timeout in seconds; absent = server default 300s */
+    customData?: Uint8Array /* opaque data (<= 2048 bytes) delivered base64 to custom dialogs only */
+  }
+
+  export enum AbilityType {
+    UKEY_AUTH_EXTENSION_ABILITY = 1
+  }
+
+  export interface UkeyAuthDialogInfo {
+    abilityType: AbilityType;
+    abilityName: string;
   }
 
   export enum CertificateDialogErrorCode {
@@ -119,6 +148,9 @@ export namespace certificateManagerDialog {
     ERROR_NOT_COMPLY_SECURITY_POLICY = 29700005,
     ERROR_PARAMETER_VALIDATION_FAILED = 29700006,
     ERROR_NO_AVAILABLE_CERTIFICATE = 29700007,
+    ERROR_PASSWORD_IS_INCORRECT = 29700008,
+    ERROR_OPERATION_TIMEOUT = 29700009,
+    ERROR_NOT_CONCURRENT_SUPPORT = 29700010,
   }
 
   export enum CertificateDialogPageType {
@@ -144,9 +176,28 @@ export namespace certificateManagerDialog {
 
   const MIN_DATA_LEN: double = 1;
   const MAX_DATA_LEN: double = 0x6400000;
+  const KEYSTORE_PWD_MAX_LEN: double = 32;
+  /* wrong parameter types -> 401; value range or length violations -> 29700006 */
+  const PARAM_TYPE_INVALID: int = 401;
+  const PARAM_VALIDATION_FAILED: int = 29700006;
 
-  function checkBufferLen(buffer: Uint8Array, minLen: double, maxLen: double) {
+  function throwParamError(errCode: int): void {
+    let error = new BusinessError();
+    error.code = errCode;
+    error.message = errCode === PARAM_TYPE_INVALID ? 'the input parameters is invalid.' :
+      'the input parameters validation failed.';
+    throw error;
+  }
+
+  function checkBufferLen(buffer: Uint8Array, minLen: double, maxLen: double,
+    errCode: int = PARAM_TYPE_INVALID): void {
     if (buffer.length < minLen || buffer.length > maxLen) {
+      throwParamError(errCode);
+    }
+  }
+
+  function checkStrLen(str: string, minLen: double, maxLen: double): void {
+    if (str.length < minLen || str.length > maxLen) {
       let error = new BusinessError();
       error.code = 401;
       error.message = 'the input parameters is invalid.';
@@ -154,12 +205,32 @@ export namespace certificateManagerDialog {
     }
   }
 
-  function checkStrLen(str: string, minLen: double, maxLen: double) {
-    if (str.length < minLen || str.length > maxLen) {
-      let error = new BusinessError();
-      error.code = 401;
-      error.message = 'the input parameters is invalid.';
-      throw error;
+  /* UTF-8 encoded byte length of str; keystorePwd is limited to KEYSTORE_PWD_MAX_LEN
+   * bytes rather than UTF-16 code units, and the check allocates no extra copy
+   * of the sensitive string */
+  function getUtf8ByteLen(str: string): number {
+    let byteLen = 0;
+    for (let i = 0; i < str.length; i++) {
+      const code: number = str.charCodeAt(i);
+      if (code < 0x80) {
+        byteLen += 1;
+      } else if (code < 0x800) {
+        byteLen += 2;
+      } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length &&
+        str.charCodeAt(i + 1) >= 0xdc00 && str.charCodeAt(i + 1) <= 0xdfff) {
+        byteLen += 4;
+        i++;
+      } else {
+        byteLen += 3;
+      }
+    }
+    return byteLen;
+  }
+
+  function checkInstallCertType(certType: CertificateType, errCode: int = PARAM_TYPE_INVALID): void {
+    if (certType !== CertificateType.CA_CERT && certType !== CertificateType.CREDENTIAL_USER &&
+      certType !== CertificateType.CREDENTIAL_SYSTEM) {
+      throwParamError(errCode);
     }
   }
 
@@ -183,6 +254,7 @@ export namespace certificateManagerDialog {
   }
 
   export function openInstallCertificateDialog(context: common.Context, certType: CertificateType, certScope: CertificateScope, cert: Uint8Array): Promise<string> {
+    checkInstallCertType(certType);
     checkBufferLen(cert, MIN_DATA_LEN, MAX_DATA_LEN);
     return new Promise<string>((resolve, reject: (error: BusinessError) => void) => {
         let callback = new AsyncCallbackWrapper<string>((err: BusinessError | null, data: string | undefined) => {
@@ -200,6 +272,56 @@ export namespace certificateManagerDialog {
           certScope: certScope,
           certStr: certStringBase64
         }, callback);
+        if (result.code !== 0) {
+          let err = new BusinessError();
+          err.code = result.code;
+          err.message = result.message;
+          reject(err);
+        }
+    });
+  }
+
+  export interface InstallCertificateRequest {
+    certType: certificateManagerDialog.CertificateType;
+    certScope: certificateManagerDialog.CertificateScope;
+    cert: Uint8Array;
+    keystorePwd?: string;
+  }
+
+  export function openInstallCertificateDialog(context: common.Context,
+    request: InstallCertificateRequest): Promise<string> {
+    if (request.certType === undefined || request.certScope === undefined || request.cert === undefined) {
+      throwParamError(PARAM_TYPE_INVALID);
+    }
+    /* range or length violations of the request overload throw 29700006 */
+    checkInstallCertType(request.certType, PARAM_VALIDATION_FAILED);
+    checkBufferLen(request.cert, MIN_DATA_LEN, MAX_DATA_LEN, PARAM_VALIDATION_FAILED);
+    let keystorePwd: string | undefined = request.keystorePwd;
+    if (keystorePwd !== undefined && getUtf8ByteLen(keystorePwd) > KEYSTORE_PWD_MAX_LEN) {
+      throwParamError(PARAM_VALIDATION_FAILED);
+    }
+    return new Promise<string>((resolve, reject: (error: BusinessError) => void) => {
+        let callback = new AsyncCallbackWrapper<string>((err: BusinessError | null, data: string | undefined) => {
+            if (err?.code !== 0) {
+                reject(err as BusinessError);
+            } else {
+                resolve(data?? '');
+            }
+        });
+        // convert cert data to base64 string
+        let base64Helper = new util.Base64Helper();
+        let certStringBase64 = base64Helper.encodeToStringSync(request.cert, util.Type.BASIC);
+        let params: InstallDialogParams = {
+          certType: request.certType,
+          certScope: request.certScope,
+          certStr: certStringBase64
+        };
+        // an empty keystorePwd is a valid provided password; only absence
+        // (undefined) means "not provided"
+        if (keystorePwd !== undefined) {
+          params.keystorePwd = keystorePwd;
+        }
+        let result: NativeResult<void> = openInstallCertificateDialogNative(context, params, callback);
         if (result.code !== 0) {
           let err = new BusinessError();
           err.code = result.code;
@@ -275,7 +397,42 @@ export namespace certificateManagerDialog {
     });
   }
 
+  function getReqestAuthDialogParams(authorizeRequest: AuthorizeRequest): ReqestAuthDialogParams {
+    let certTypes: Array<CertificateType> = authorizeRequest.certTypes;
+    let error = new BusinessError();
+    if (certTypes === undefined) {
+      error.code = 401;
+      error.message = 'the input parameters is invalid.';
+      throw error;
+    }
+    let certPurpose: certificateManager.CertificatePurpose = authorizeRequest.certPurpose ??
+      certificateManager.CertificatePurpose.PURPOSE_DEFAULT;
+    let keyAlgIds: Array<string> = authorizeRequest?.keyAlgIDs ?? [];
+    let issuers: Array<string> = [];
+    let uint8Issuers: Array<Uint8Array> = authorizeRequest?.issuers ?? [];
+    for (let issuer of uint8Issuers) {
+      let base64Helper = new util.Base64Helper();
+      let issuersBase64 = base64Helper.encodeToStringSync(issuer, util.Type.BASIC);
+      issuers.push(issuersBase64);
+    }
+    if (keyAlgIds.length > CRITERIA_MAX_SIZE || issuers.length > CRITERIA_MAX_SIZE) {
+      error.code = CertificateDialogErrorCode.ERROR_PARAMETER_VALIDATION_FAILED;
+      error.message = 'the input parameters is invalid.';
+      throw error;
+    }
+    let uri = authorizeRequest.uri ?? '';
+
+    return {
+      certTypes: certTypes,
+      certPurpose: certPurpose,
+      keyAlgIDs: keyAlgIds,
+      issuers: issuers,
+      uri: uri
+    };
+  }
+
   export function openAuthorizeDialog(context: common.Context, authorizeRequest: AuthorizeRequest): Promise<CertReference> {
+    let params = getReqestAuthDialogParams(authorizeRequest);
     return new Promise<CertReference>((resolve, reject: (error: BusinessError) => void) => {
         let certReference: CertReference = {
            certType: CertificateType.CA_CERT,
@@ -288,16 +445,7 @@ export namespace certificateManagerDialog {
                 resolve(data?? certReference);
             }
         });
-        let certTypes: Array<CertificateType> = authorizeRequest.certTypes;
-        if (certTypes === undefined) {
-          let error = new BusinessError();
-          error.code = 401;
-          error.message = 'the input parameters is invalid.';
-          throw error;
-        }
-        let certPurpose: certificateManager.CertificatePurpose = authorizeRequest.certPurpose??
-          certificateManager.CertificatePurpose.PURPOSE_DEFAULT;
-        let result: NativeResult<void> = openAuthorizeDialogWithReqNative(context, certTypes, certPurpose, callback);
+        let result: NativeResult<void> = openAuthorizeDialogWithReqNative(context, params, callback);
         if (result.code !== 0) {
           let err = new BusinessError();
           err.code = result.code;
@@ -324,12 +472,50 @@ export namespace certificateManagerDialog {
           error.message = 'the input parameters is invalid.';
           throw error;
         }
-        let result: NativeResult<void> = openUkeyAuthDialogNative(context, keyUri, callback);
+        let result: NativeResult<void> = openUkeyAuthDialogNative(context, ukeyAuthRequest, callback);
         if (result.code !== 0) {
           let err = new BusinessError();
           err.code = result.code;
           err.message = result.message;
           reject(err);
+        }
+    });
+  }
+
+  export function openAuthDialogForUkeyProvider(dialogInfo: UkeyAuthDialogInfo,
+    ukeyAuthRequest: UkeyAuthRequest): Promise<void> {
+    return new Promise<void>((resolve, reject: (error: BusinessError) => void) => {
+        let callback = new AsyncCallbackWrapper<void>((err: BusinessError | null) => {
+            if (err?.code !== 0) {
+                reject(err as BusinessError);
+            } else {
+                resolve(undefined);
+            }
+        });
+
+        let abilityName: string = dialogInfo.abilityName;
+        let abilityType: number = dialogInfo.abilityType;
+        /* empty strings are rejected by the native layer with 29700006 (spec §5.1) */
+        if (abilityName === undefined || abilityType === undefined) {
+            let error = new BusinessError();
+            error.code = 401;
+            error.message = 'the input parameters is invalid.';
+            throw error;
+        }
+        let keyUri: string = ukeyAuthRequest.keyUri;
+        if (keyUri === undefined) {
+          let error = new BusinessError();
+          error.code = 401;
+          error.message = 'the input parameters is invalid.';
+          throw error;
+        }
+        let result: NativeResult<void> = openAuthDialogForUkeyProviderNative(dialogInfo,
+            ukeyAuthRequest, callback);
+        if (result.code !== 0) {
+            let err = new BusinessError();
+            err.code = result.code;
+            err.message = result.message;
+            reject(err);
         }
     });
   }

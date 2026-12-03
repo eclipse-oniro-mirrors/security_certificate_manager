@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -17,11 +17,14 @@
 
 #include "securec.h"
 
+#include <memory>
+
 #include "cert_manager_api.h"
 #include "cm_log.h"
 #include "cm_mem.h"
 #include "cm_type.h"
 #include "cm_napi_common.h"
+#include "cm_metrics.h"
 
 namespace CMNapi {
 namespace {
@@ -37,6 +40,7 @@ struct GetCertInfoAsyncContextT {
     struct CmBlob *certUri = nullptr;
     uint32_t store = 0;
     struct CertInfo *certificate = nullptr;
+    std::shared_ptr<OHOS::Security::CertManager::CmMetricsReport> metricsReport = nullptr;
 };
 using GetCertInfoAsyncContext = GetCertInfoAsyncContextT *;
 
@@ -79,7 +83,8 @@ static napi_value GetCertInfoParseParams(napi_env env, napi_callback_info info,
     NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr));
 
     if (argc != CM_NAPI_GET_CERT_INFO_ARGS) {
-        ThrowError(env, PARAM_ERROR, "arguments count invalid when getting trusted certificate info");
+        ThrowError(env, PARAM_ERROR, "arguments count invalid when getting trusted certificate info",
+            context->metricsReport.get());
         CM_LOG_E("arguments count invalid when getting trusted certificate info");
         return nullptr;
     }
@@ -87,7 +92,7 @@ static napi_value GetCertInfoParseParams(napi_env env, napi_callback_info info,
     size_t index = 0;
     napi_value result = ParseString(env, argv[index], context->certUri);
     if (result == nullptr) {
-        ThrowError(env, PARAM_ERROR, "certUri type error");
+        ThrowError(env, PARAM_ERROR, "certUri type error", context->metricsReport.get());
         CM_LOG_E("get cert uri failed when getting CA certificate info");
         return nullptr;
     }
@@ -102,6 +107,9 @@ static napi_value GetCertInfoWriteResult(napi_env env, GetCertInfoAsyncContext c
     NAPI_CALL(env, napi_create_object(env, &result));
     napi_value certInfo = GenerateCertInfo(env, context->certificate);
     if (certInfo != nullptr) {
+        napi_set_named_property(env, result, CM_RESULT_PRPPERTY_CERTINFO.c_str(), certInfo);
+    } else if (context->store == CM_SYSTEM_TRUSTED_STORE) {
+        NAPI_CALL(env, napi_get_undefined(env, &certInfo));
         napi_set_named_property(env, result, CM_RESULT_PRPPERTY_CERTINFO.c_str(), certInfo);
     } else {
         NAPI_CALL(env, napi_get_undefined(env, &result));
@@ -137,15 +145,17 @@ static void GetCertInfoExecute(napi_env env, void *data)
     }
 }
 
-static void GetCertInfoComplete(napi_env env, napi_status status, void *data)
+static void GetCertInfoResolve(napi_env env, GetCertInfoAsyncContext context)
 {
-    GetCertInfoAsyncContext context = static_cast<GetCertInfoAsyncContext>(data);
     napi_value result[RESULT_NUMBER] = { nullptr };
     if (context->result == CM_SUCCESS) {
         NAPI_CALL_RETURN_VOID(env, napi_create_uint32(env, 0, &result[0]));
         result[1] = GetCertInfoWriteResult(env, context);
+        if (context->metricsReport != nullptr) {
+            context->metricsReport->Finish(CM_SUCCESS);
+        }
     } else {
-        result[0] = GenerateBusinessError(env, context->result);
+        result[0] = GenerateBusinessError(env, context->result, context->metricsReport.get());
         NAPI_CALL_RETURN_VOID(env, napi_get_undefined(env, &result[1]));
     }
     if (context->deferred != nullptr) {
@@ -153,11 +163,17 @@ static void GetCertInfoComplete(napi_env env, napi_status status, void *data)
     } else {
         GenerateCallback(env, context->callback, result, CM_ARRAY_SIZE(result), context->result);
     }
+}
+
+static void GetCertInfoComplete(napi_env env, napi_status status, void *data)
+{
+    GetCertInfoAsyncContext context = static_cast<GetCertInfoAsyncContext>(data);
+    GetCertInfoResolve(env, context);
     DeleteGetCertInfoAsyncContext(env, context);
     CM_LOG_D("get system cert info end");
 }
 
-static napi_value GetCertInfoAsyncWork(napi_env env, GetCertInfoAsyncContext context)
+static napi_value GetCertInfoAsyncWork(napi_env env, GetCertInfoAsyncContext &context)
 {
     napi_value promise = nullptr;
     GenerateNapiPromise(env, context->callback, &context->deferred, &promise);
@@ -176,8 +192,8 @@ static napi_value GetCertInfoAsyncWork(napi_env env, GetCertInfoAsyncContext con
     napi_status status = napi_queue_async_work(env, context->asyncWork);
     if (status != napi_ok) {
         GET_AND_THROW_LAST_ERROR((env));
-        DeleteGetCertInfoAsyncContext(env, context);
         CM_LOG_E("get system cert info could not queue async work");
+        DeferredResolveUndefined(env, context->deferred);
         return nullptr;
     }
     return promise;
@@ -186,11 +202,16 @@ static napi_value GetCertInfoAsyncWork(napi_env env, GetCertInfoAsyncContext con
 napi_value CMNapiGetSystemCertInfo(napi_env env, napi_callback_info info)
 {
     CM_LOG_I("get system cert info enter");
+    OHOS::Security::CertManager::CmMetricsReport report("getSystemTrustedCertificate");
+    report.Start();
     GetCertInfoAsyncContext context = CreateGetCertInfoAsyncContext();
     if (context == nullptr) {
         CM_LOG_E("could not create context");
+        report.Finish(INNER_FAILURE);
         return nullptr;
     }
+    auto reportHolder = std::make_shared<OHOS::Security::CertManager::CmMetricsReport>(std::move(report));
+    context->metricsReport = reportHolder;
 
     napi_value result = GetCertInfoParseParams(env, info, context, CM_SYSTEM_TRUSTED_STORE);
     if (result == nullptr) {
@@ -201,6 +222,7 @@ napi_value CMNapiGetSystemCertInfo(napi_env env, napi_callback_info info)
     result = GetCertInfoAsyncWork(env, context);
     if (result == nullptr) {
         CM_LOG_E("could not start async work");
+        reportHolder->Finish(INNER_FAILURE);
         DeleteGetCertInfoAsyncContext(env, context);
         return nullptr;
     }
@@ -211,12 +233,17 @@ napi_value CMNapiGetSystemCertInfo(napi_env env, napi_callback_info info)
 napi_value CMNapiGetUserTrustedCertInfo(napi_env env, napi_callback_info info)
 {
     CM_LOG_I("get user cert info enter");
+    OHOS::Security::CertManager::CmMetricsReport report("getUserTrustedCertificate");
+    report.Start();
 
     GetCertInfoAsyncContext context = CreateGetCertInfoAsyncContext();
     if (context == nullptr) {
         CM_LOG_E("create cert info context failed");
+        report.Finish(INNER_FAILURE);
         return nullptr;
     }
+    auto reportHolder = std::make_shared<OHOS::Security::CertManager::CmMetricsReport>(std::move(report));
+    context->metricsReport = reportHolder;
 
     napi_value result = GetCertInfoParseParams(env, info, context, CM_USER_TRUSTED_STORE);
     if (result == nullptr) {
@@ -227,6 +254,7 @@ napi_value CMNapiGetUserTrustedCertInfo(napi_env env, napi_callback_info info)
     result = GetCertInfoAsyncWork(env, context);
     if (result == nullptr) {
         CM_LOG_E("get cert info params async work failed");
+        reportHolder->Finish(INNER_FAILURE);
         DeleteGetCertInfoAsyncContext(env, context);
         return nullptr;
     }

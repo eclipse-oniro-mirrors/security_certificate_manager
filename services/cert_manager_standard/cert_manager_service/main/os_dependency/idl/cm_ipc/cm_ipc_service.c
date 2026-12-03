@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -13,6 +13,7 @@
  * limitations under the License.
  */
 
+#include "cm_cert_status_event.h"
 #include "cm_ipc_service.h"
 
 #include "cm_log.h"
@@ -24,16 +25,20 @@
 #include "cm_pfx.h"
 #include "cm_report_wrapper.h"
 #include "cm_response.h"
+#include "cm_root_ca_store_rdb.h"
 #include "cm_security_guard_info.h"
 #include "cm_type.h"
 #include "cm_ipc_service_serialization.h"
 #include "cert_manager_service_ipc_interface_code.h"
+#include "cert_manager_ukey_operation.h"
+#include "cm_revocation_cache.h"
 
 #include "cert_manager.h"
 #include "cert_manager_check.h"
 #include "cert_manager_key_operation.h"
 #include "cert_manager_permission_check.h"
 #include "cert_manager_query.h"
+#include "cert_manager_revocation_cache.h"
 #include "cert_manager_service.h"
 #include "cert_manager_status.h"
 #include "cert_manager_uri.h"
@@ -75,13 +80,30 @@ static inline void CleanAppCert(struct CmBlob *appCertPwd, struct CmBlob *appCer
     (void)memset_s(appCertPrivKey->data, appCertPrivKey->size, 0, appCertPrivKey->size);
 }
 
+static int32_t GetOptionalCertAlg(const struct CmParamSet *paramSet, uint32_t *certAlg)
+{
+    *certAlg = CM_CERT_ALG_ALL; /* default ALL for backward compatibility */
+    struct CmParam *algParam = NULL;
+    if (CmGetParam(paramSet, CM_TAG_PARAM1_UINT32, &algParam) != CM_SUCCESS || algParam == NULL) {
+        return CM_SUCCESS;
+    }
+        if (algParam->uint32Param >= CM_CERT_ALG_BUTT) {
+        CM_LOG_E("invalid certAlg: %u", algParam->uint32Param);
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    *certAlg = algParam->uint32Param;
+    return CM_SUCCESS;
+}
+
 void CmIpcServiceGetCertificateList(const struct CmBlob *paramSetBlob, struct CmBlob *outData,
     const struct CmContext *context)
 {
     int32_t ret;
     uint32_t store;
+    uint32_t certAlg = CM_CERT_ALG_ALL; /* optional, default ALL for backward compatibility */
     struct CmContext cmContext = {0};
     struct CmMutableBlob certFileList = { 0, NULL };
+    struct CmCertStoreInfo certStoreInfo = {0};
     struct CmParamSet *paramSet = NULL;
     struct CmParamOut params[] = {
         { .tag = CM_TAG_PARAM0_UINT32, .uint32Param = &store },
@@ -91,6 +113,11 @@ void CmIpcServiceGetCertificateList(const struct CmBlob *paramSetBlob, struct Cm
         ret = GetInputParams(paramSetBlob, &paramSet, &cmContext, params, CM_ARRAY_SIZE(params));
         if (ret != CM_SUCCESS) {
             CM_LOG_E("GetCaCertList get input params failed, ret = %d", ret);
+            break;
+        }
+
+        ret = GetOptionalCertAlg(paramSet, &certAlg);
+        if (ret != CM_SUCCESS) {
             break;
         }
 
@@ -107,9 +134,10 @@ void CmIpcServiceGetCertificateList(const struct CmBlob *paramSetBlob, struct Cm
             break;
         }
 
-        ret = CmServiceGetCertListPack(&cmContext, store, &certFileList, outData);
+        ret = CmServiceGetSystemTrustedCertListPack(&cmContext, (enum CmCertAlgorithm)certAlg,
+            &certFileList, &certStoreInfo, outData);
         if (ret != CM_SUCCESS) {
-            CM_LOG_E("cert list data pack fail, ret = %d", ret);
+            CM_LOG_E("system trusted cert list pack fail, ret = %d", ret);
             break;
         }
 
@@ -190,6 +218,9 @@ void CmIpcServiceSetCertStatus(const struct CmBlob *paramSetBlob, struct CmBlob 
     uint32_t status = INIT_INVALID_VALUE;
     struct CmContext cmContext = {0};
     struct CmBlob certUri = { 0, NULL };
+    /* pk hash of the committed certificate, fetched after the commit and
+     * handed to the status event */
+    char certPkHash[CM_ROOT_CA_PK_HASH_HEX_LEN + 1] = { 0 };
     struct CmParamSet *paramSet = NULL;
     struct CmParamOut params[] = {
         { .tag = CM_TAG_PARAM0_BUFFER, .blob = &certUri},
@@ -208,6 +239,22 @@ void CmIpcServiceSetCertStatus(const struct CmBlob *paramSetBlob, struct CmBlob 
         if (ret != CM_SUCCESS) {
             CM_LOG_E("CmServiceSetCertStatusCheck check failed, ret = %d", ret);
             break;
+        }
+
+        ret = CmSetSystemCertStatus(&cmContext, &certUri, status);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("CmSetSystemCertStatus failed, ret = %d", ret);
+            break;
+        }
+
+        /* the status change is committed; notify subscribers best-effort:
+         * the pk hash is fetched from the committed certificate and a
+         * failed fetch or broadcast must not fail the already committed
+         * status update (the event is skipped instead) */
+        if (CmGetSystemCertPkHash(&cmContext, &certUri, certPkHash, sizeof(certPkHash)) != CM_SUCCESS) {
+            CM_LOG_E("get committed cert pk hash failed, skip the status event");
+        } else {
+            (void)CmPublishSystemCaStatusEvent(certPkHash, status);
         }
     } while (0);
     CmReport(__func__, &cmContext, &certUri, ret);
@@ -310,7 +357,7 @@ void CmIpcServiceUninstallAppCert(const struct CmBlob *paramSetBlob, struct CmBl
         }
     } while (0);
 
-    CmReport(__func__, &oriContext, &keyUri, ret);
+    (void)CmReportBehavior(__func__, &oriContext, &keyUri, ret);
     CmSendResponse(context, ret, NULL);
     CmReportSGUninstallAppCert(&keyUri, store, false, ret);
     CmFreeParamSet(&paramSet);
@@ -423,6 +470,7 @@ static int32_t CmServiceGetAppCertListPack(struct CmBlob *credentialList, const 
         return CMR_ERROR_MALLOC_FAIL;
     }
     credentialList->size = buffSize;
+    (void)memset_s(credentialList->data, buffSize, 0, buffSize);
 
     uint32_t offset = 0;
     int32_t ret = CopyUint32ToBuffer(fileCount, credentialList, &offset);
@@ -464,6 +512,7 @@ static int32_t CmServiceGetAppCertListPack(struct CmBlob *credentialList, const 
         }
     }
 
+    credentialList->size = offset;
     return ret;
 }
 
@@ -615,13 +664,11 @@ static int32_t CmIpcServiceGetUkeyCertListCommon(uint32_t code, const struct CmB
             ret = CMR_ERROR_PERMISSION_DENIED;
             break;
         }
-        
+
         if (mode == LIST_UKEY) {
-            ret = CmServiceGetUkeyCertList(&ukeyParam, certPurpose, CM_ARRAY_SIZE(params),
-                &credentialDetailList);
+            ret = CmServiceGetUkeyCertList(&ukeyParam, certPurpose, &credentialDetailList);
         } else {
-            ret = CmServiceGetUkeyCert(&ukeyParam, certPurpose, CM_ARRAY_SIZE(params),
-                &credentialDetailList);
+            ret = CmServiceGetUkeyCert(&ukeyParam, certPurpose, &credentialDetailList);
         }
         if (ret != CM_SUCCESS) {
             CM_LOG_E("get ukey cert fail, ret = %d", ret);
@@ -764,6 +811,7 @@ static int32_t CmAppCertificateInfoPack(struct CmBlob *certificateInfo,
         return CMR_ERROR_MALLOC_FAIL;
     }
     certificateInfo->size = buffSize;
+    (void)memset_s(certificateInfo->data, buffSize, 0, buffSize);
 
     uint32_t offset = 0;
     if (CopyCertSize(certBlob, certificateInfo, &offset) != CM_SUCCESS) {
@@ -803,6 +851,7 @@ static int32_t CmAppCertificateInfoPack(struct CmBlob *certificateInfo,
         return ret;
     }
 
+    certificateInfo->size = offset;
     return ret;
 }
 
@@ -1535,4 +1584,556 @@ void CmIpcServiceCheckAppPermission(const struct CmBlob *paramSetBlob, struct Cm
     CM_FREE_BLOB(huksAlias);
 
     CM_LOG_I("leave: ret = %d", ret);
+}
+
+void CmIpcServiceImportUkeyCert(uint32_t code, const struct CmBlob *paramSetBlob, const struct CmContext *context)
+{
+    int32_t ret;
+    struct CmContext cmContext = {0};
+    uint32_t certPurpose = 0;
+    struct CmBlob keyUri = { 0, NULL };
+    struct CmBlob cert = { 0, NULL };
+    struct CmParamSet *paramSet = NULL;
+    struct CmParamOut params[] = {
+        { .tag = CM_TAG_PARAM0_BUFFER, .blob = &keyUri },
+        { .tag = CM_TAG_PARAM1_BUFFER, .blob = &cert },
+        { .tag = CM_TAG_PARAM0_UINT32, .uint32Param = &certPurpose },
+    };
+    do {
+        ret = GetInputParams(paramSetBlob, &paramSet, &cmContext, params, CM_ARRAY_SIZE(params));
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("get input params failed, ret = %d", ret);
+            break;
+        }
+        if (cert.size > MAX_LEN_UKEY_CERT_IMPORT) {
+            CM_LOG_E("cert data exceeds limit length.");
+            ret = CMR_ERROR_INVALID_ARGUMENT_LENGTH_TOO_LARGE;
+            break;
+        }
+        if (!CmHasCommonPermission()) {
+            CM_LOG_E("caller no permission");
+            ret = CMR_ERROR_PERMISSION_DENIED;
+            break;
+        }
+
+        ret = CmServiceImportUkeyCert(&keyUri, &cert, certPurpose);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("import ukey cert fail, ret = %d", ret);
+            break;
+        }
+    } while (0);
+    void *data = NULL;
+    CmReport(__func__, &cmContext, NULL, ret);
+    CmSendResponseParcel(code, context, ret, data);
+    CmFreeParamSet(&paramSet);
+    CM_LOG_I("leave CmIpcServiceImportUkeyCert: ret = %d", ret);
+}
+
+static int32_t CopyConfigItemsFromBlob(const uint8_t *data, uint32_t dataSize,
+    uint32_t count, struct CmConfigItem *items)
+{
+    uint32_t offset = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (offset + MAX_LEN_CONFIG_KEY + MAX_LEN_CONFIG_VALUE > dataSize) {
+            CM_LOG_E("config blob size not enough for item %u", i);
+            return CMR_ERROR_INVALID_ARGUMENT;
+        }
+        if (memcpy_s(items[i].key, MAX_LEN_CONFIG_KEY, data + offset, MAX_LEN_CONFIG_KEY) != EOK) {
+            return CMR_ERROR_MEM_OPERATION_COPY;
+        }
+        items[i].key[MAX_LEN_CONFIG_KEY - 1] = '\0';
+        offset += MAX_LEN_CONFIG_KEY;
+        if (memcpy_s(items[i].value, MAX_LEN_CONFIG_VALUE, data + offset, MAX_LEN_CONFIG_VALUE) != EOK) {
+            return CMR_ERROR_MEM_OPERATION_COPY;
+        }
+        items[i].value[MAX_LEN_CONFIG_VALUE - 1] = '\0';
+        offset += MAX_LEN_CONFIG_VALUE;
+    }
+    return CM_SUCCESS;
+}
+
+static int32_t UnpackConfigFromBlob(const struct CmBlob *configBlob, struct CertManagerConfig *config)
+{
+    if (configBlob == NULL || config == NULL) {
+        return CMR_ERROR_NULL_POINTER;
+    }
+    if (CmCheckBlob(configBlob) != CM_SUCCESS) {
+        CM_LOG_E("invalid config blob");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    uint32_t offset = 0;
+    if (configBlob->size < sizeof(uint32_t)) {
+        CM_LOG_E("config blob too small");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    config->count = *(uint32_t *)(configBlob->data + offset);
+    offset += sizeof(uint32_t);
+
+    if (config->count == 0 || config->count > MAX_COUNT_CONFIG_ITEM) {
+        CM_LOG_E("invalid config count:%u", config->count);
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    /* Validate blob has enough data before allocating memory */
+    uint32_t neededSize = sizeof(uint32_t) + (uint64_t)config->count *
+        (MAX_LEN_CONFIG_KEY + MAX_LEN_CONFIG_VALUE);
+    if (configBlob->size < neededSize) {
+        CM_LOG_E("config blob size %u not enough for count %u", configBlob->size, config->count);
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+
+    uint32_t allocSize = sizeof(struct CmConfigItem) * config->count;
+    config->configItems = (struct CmConfigItem *)CmMalloc(allocSize);
+    if (config->configItems == NULL) {
+        CM_LOG_E("malloc failed");
+        return CMR_ERROR_MALLOC_FAIL;
+    }
+    (void)memset_s(config->configItems, allocSize, 0, allocSize);
+
+    int32_t ret = CopyConfigItemsFromBlob(configBlob->data + offset,
+        configBlob->size - offset, config->count, config->configItems);
+    if (ret != CM_SUCCESS) {
+        CM_FREE_PTR(config->configItems);
+    }
+    return ret;
+}
+
+static int32_t PackConfigToBuffer(const struct CertManagerConfig *config, struct CmBlob *outData)
+{
+    if (outData == NULL) {
+        return CMR_ERROR_NULL_POINTER;
+    }
+    uint32_t outOffset = 0;
+    int32_t ret = CopyUint32ToBuffer(config->count, outData, &outOffset);
+    if (ret != CM_SUCCESS) {
+        return ret;
+    }
+    for (uint32_t i = 0; i < config->count; i++) {
+        struct CmBlob keyBlob = { strlen(config->configItems[i].key) + 1,
+            (uint8_t *)config->configItems[i].key };
+        struct CmBlob valueBlob = { strlen(config->configItems[i].value) + 1,
+            (uint8_t *)config->configItems[i].value };
+        ret = CopyBlobToBuffer(&keyBlob, outData, &outOffset);
+        if (ret != CM_SUCCESS) {
+            return ret;
+        }
+        ret = CopyBlobToBuffer(&valueBlob, outData, &outOffset);
+        if (ret != CM_SUCCESS) {
+            return ret;
+        }
+    }
+    outData->size = outOffset;
+    return CM_SUCCESS;
+}
+
+void CmIpcServiceSetCertManagerConfig(const struct CmBlob *paramSetBlob, struct CmBlob *outData,
+    const struct CmContext *context)
+{
+    (void)outData;
+    int32_t ret = CM_SUCCESS;
+    struct CmBlob configBlob = { 0, NULL };
+    struct CmContext cmContext = {0};
+    struct CmParamSet *paramSet = NULL;
+    struct CmParamOut params[] = {
+        { .tag = CM_TAG_PARAM0_BUFFER, .blob = &configBlob },
+    };
+
+    do {
+        ret = GetInputParams(paramSetBlob, &paramSet, &cmContext, params, CM_ARRAY_SIZE(params));
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("SetCertManagerConfig get input params failed, ret = %d", ret);
+            break;
+        }
+
+        struct CertManagerConfig config = { 0, NULL };
+        ret = UnpackConfigFromBlob(&configBlob, &config);
+        if (ret != CM_SUCCESS) {
+            break;
+        }
+
+        ret = CmServiceSetCertManagerConfig(&config);
+        CM_FREE_PTR(config.configItems);
+    } while (0);
+
+    CmSendResponse(context, ret, NULL);
+    CmFreeParamSet(&paramSet);
+    CM_LOG_I("leave CmIpcServiceSetCertManagerConfig: ret = %d", ret);
+}
+
+void CmIpcServiceGetCertManagerConfig(const struct CmBlob *paramSetBlob, struct CmBlob *outData,
+    const struct CmContext *context)
+{
+    int32_t ret = CM_SUCCESS;
+    struct CmBlob keysBlob = { 0, NULL };
+    struct CmContext cmContext = {0};
+    struct CmParamSet *paramSet = NULL;
+    struct CmParamOut params[] = {
+        { .tag = CM_TAG_PARAM0_BUFFER, .blob = &keysBlob },
+    };
+
+    do {
+        ret = GetInputParams(paramSetBlob, &paramSet, &cmContext, params, CM_ARRAY_SIZE(params));
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("GetCertManagerConfig get input params failed, ret = %d", ret);
+            break;
+        }
+
+        struct CertManagerConfig config = { 0, NULL };
+        if (keysBlob.size == 0) {
+            ret = CmServiceGetCertManagerConfig(NULL, &config);
+        } else {
+            ret = CmServiceGetCertManagerConfig(&keysBlob, &config);
+        }
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("CmServiceGetCertManagerConfig fail, ret = %d", ret);
+            break;
+        }
+
+        ret = PackConfigToBuffer(&config, outData);
+        CM_FREE_PTR(config.configItems);
+    } while (0);
+
+    if (ret != CM_SUCCESS) {
+        CmSendResponse(context, ret, NULL);
+    } else {
+        CmSendResponse(context, ret, outData);
+    }
+    CmFreeParamSet(&paramSet);
+    CM_LOG_I("leave CmIpcServiceGetCertManagerConfig: ret = %d", ret);
+}
+
+void CmIpcServiceSaveRevocationCache(const struct CmBlob *paramSetBlob, struct CmBlob *outData,
+    const struct CmContext *context)
+{
+    (void)outData;
+    int32_t ret;
+    uint32_t type = 0;
+    struct CmContext cmContext = { 0 };
+    struct CmBlob key = { 0, NULL };
+    struct CmBlob data = { 0, NULL };
+    struct CmBlob expire8 = { 0, NULL };
+    struct CmParamSet *paramSet = NULL;
+    struct CmParamOut params[] = {
+        { .tag = CM_TAG_PARAM0_BUFFER, .blob = &key },
+        { .tag = CM_TAG_PARAM0_UINT32, .uint32Param = &type },
+        { .tag = CM_TAG_PARAM1_BUFFER, .blob = &data },
+        { .tag = CM_TAG_PARAM2_BUFFER, .blob = &expire8 },
+    };
+
+    do {
+        ret = GetInputParams(paramSetBlob, &paramSet, &cmContext, params, CM_ARRAY_SIZE(params));
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("SaveRevocationCache get input params failed, ret = %d", ret);
+            break;
+        }
+        if (expire8.size != sizeof(int64_t)) {
+            ret = CMR_ERROR_INVALID_ARGUMENT_EXPIRE_TIME;
+            break;
+        }
+        /* The shared revocation cache accepts writes from any HAP/native caller by design;
+         * record the caller for auditing even though no permission gate is applied here. */
+        CM_LOG_I("SaveRevocationCache from uid=%u userId=%u", cmContext.uid, cmContext.userId);
+        int64_t expireIn = CmRevocationCacheDecodeInt64Be(&expire8);
+        int64_t expire = 0;
+        ret = CmRevocationCacheValidateSaveParams(&key, type, &data, expireIn, &expire);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("SaveRevocationCache validate failed, ret = %d", ret);
+            break;
+        }
+        ret = CmRunSaveRevocationCacheAsync(&key, type, &data, expire);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("SaveRevocationCache start async failed, ret = %d", ret);
+            break;
+        }
+        CmSendResponse(context, CM_SUCCESS, NULL);
+    } while (0);
+
+    if (ret != CM_SUCCESS) {
+        CmSendResponse(context, ret, NULL);
+    }
+    CmFreeParamSet(&paramSet);
+    CM_LOG_I("leave CmIpcServiceSaveRevocationCache: ret = %d", ret);
+}
+
+static int32_t UnpackFindCertCertTypes(const struct CmBlob *requestBlob, uint32_t *offset,
+    struct FindCertRequest *request)
+{
+    if (*offset + sizeof(uint32_t) > requestBlob->size) {
+        CM_LOG_E("request blob too small for certTypesCount");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    request->certTypesCount = *(uint32_t *)(requestBlob->data + *offset);
+    *offset += sizeof(uint32_t);
+
+    if (request->certTypesCount > MAX_COUNT_FIND_CERT_TYPE) {
+        CM_LOG_E("certTypesCount %u exceeds max", request->certTypesCount);
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    if (request->certTypesCount == 0) {
+        request->certTypes = NULL;
+        return CM_SUCCESS;
+    }
+
+    uint32_t typesSize = sizeof(enum CmFindCertType) * request->certTypesCount;
+    if (*offset + typesSize > requestBlob->size) {
+        CM_LOG_E("request blob too small for certTypes");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    enum CmFindCertType *certTypes = (enum CmFindCertType *)CmMalloc(typesSize);
+    if (certTypes == NULL) {
+        CM_LOG_E("malloc certTypes failed");
+        return CMR_ERROR_MALLOC_FAIL;
+    }
+    (void)memcpy_s(certTypes, typesSize, requestBlob->data + *offset, typesSize);
+    *offset += typesSize;
+    request->certTypes = certTypes;
+    return CM_SUCCESS;
+}
+
+static int32_t UnpackFindCertName(const struct CmBlob *requestBlob, uint32_t *offset,
+    struct FindCertRequest *request)
+{
+    if (*offset + sizeof(uint32_t) > requestBlob->size) {
+        CM_LOG_E("request blob too small for name size");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    uint32_t nameSize = *(uint32_t *)(requestBlob->data + *offset);
+    *offset += sizeof(uint32_t);
+
+    if (nameSize == 0 || nameSize > MAX_LEN_FIND_CERT_NAME) {
+        return CM_SUCCESS;
+    }
+    if (*offset + nameSize > requestBlob->size) {
+        CM_LOG_E("request blob too small for name data");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    if (memcpy_s(request->name, MAX_LEN_FIND_CERT_NAME,
+        requestBlob->data + *offset, nameSize) != EOK) {
+        return CMR_ERROR_MEM_OPERATION_COPY;
+    }
+    *offset += nameSize;
+    return CM_SUCCESS;
+}
+
+static int32_t UnpackFindCertId(const struct CmBlob *requestBlob, uint32_t *offset,
+    struct FindCertRequest *request)
+{
+    if (*offset + sizeof(uint32_t) > requestBlob->size) {
+        CM_LOG_E("request blob too small for certId size");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    uint32_t certIdSize = *(uint32_t *)(requestBlob->data + *offset);
+    *offset += sizeof(uint32_t);
+
+    if (certIdSize == 0 || certIdSize > MAX_LEN_FIND_CERT_ID) {
+        return CM_SUCCESS;
+    }
+    if (*offset + certIdSize > requestBlob->size) {
+        CM_LOG_E("request blob too small for certId data");
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    if (memcpy_s(request->certId, MAX_LEN_FIND_CERT_ID,
+        requestBlob->data + *offset, certIdSize) != EOK) {
+        return CMR_ERROR_MEM_OPERATION_COPY;
+    }
+    *offset += certIdSize;
+    return CM_SUCCESS;
+}
+
+static int32_t UnpackFindCertRequest(const struct CmBlob *requestBlob, struct FindCertRequest *request)
+{
+    if (requestBlob == NULL || request == NULL) {
+        return CMR_ERROR_NULL_POINTER;
+    }
+    (void)memset_s(request, sizeof(*request), 0, sizeof(*request));
+
+    uint32_t offset = 0;
+    int32_t ret = UnpackFindCertCertTypes(requestBlob, &offset, request);
+    if (ret != CM_SUCCESS) {
+        return ret;
+    }
+
+    /* unpack scope */
+    if (offset + sizeof(uint32_t) > requestBlob->size) {
+        CM_LOG_E("request blob too small for scope");
+        CM_FREE_PTR(request->certTypes);
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    request->scope = *(enum CmFindCertScope *)(requestBlob->data + offset);
+    offset += sizeof(uint32_t);
+
+    ret = UnpackFindCertName(requestBlob, &offset, request);
+    if (ret != CM_SUCCESS) {
+        CM_FREE_PTR(request->certTypes);
+        return ret;
+    }
+
+    /* unpack countLimit */
+    if (offset + sizeof(uint32_t) > requestBlob->size) {
+        CM_LOG_E("request blob too small for countLimit");
+        CM_FREE_PTR(request->certTypes);
+        return CMR_ERROR_INVALID_ARGUMENT;
+    }
+    request->countLimit = *(uint32_t *)(requestBlob->data + offset);
+    offset += sizeof(uint32_t);
+
+    ret = UnpackFindCertId(requestBlob, &offset, request);
+    if (ret != CM_SUCCESS) {
+        CM_FREE_PTR(request->certTypes);
+        return ret;
+    }
+    return CM_SUCCESS;
+}
+
+/* max packed size of the FindCertResult response: the reply parcel capacity
+ * minus the result code and length fields CmSendResponse writes first, so the
+ * header plus body always fits the parcel */
+#define MAX_FIND_CERT_RESPONSE_SIZE (CM_IPC_REPLY_MAX_CAPACITY - CM_IPC_REPLY_HEADER_SIZE)
+
+/* compute the exact packed size PackFindCertResult will produce for result:
+ * count + per entry (uriBlob + type + aliasBlob + state + subjectBlob + scope + certDataBlob) */
+static int32_t CalcFindCertResultPackSize(const struct FindCertResult *result, uint32_t *packSize)
+{
+    if (result == NULL || packSize == NULL) {
+        return CMR_ERROR_NULL_POINTER;
+    }
+    uint64_t total = sizeof(uint32_t); /* count */
+    for (uint32_t i = 0; i < result->count; i++) {
+        const struct FindCertInfo *info = &result->certInfos[i];
+        total += sizeof(uint32_t) + (uint64_t)ALIGN_SIZE((uint32_t)strlen(info->uri) + 1);
+        total += sizeof(uint32_t);
+        total += sizeof(uint32_t) + (uint64_t)ALIGN_SIZE((uint32_t)strlen(info->alias) + 1);
+        total += sizeof(uint32_t);
+        total += sizeof(uint32_t) + (uint64_t)ALIGN_SIZE((uint32_t)strlen(info->subjectName) + 1);
+        total += sizeof(uint32_t);
+        total += sizeof(uint32_t) + (uint64_t)ALIGN_SIZE(info->certData.size);
+    }
+    if (total > MAX_FIND_CERT_RESPONSE_SIZE) {
+        CM_LOG_E("find cert result too large: %llu, count: %u", (unsigned long long)total, result->count);
+        return CMR_ERROR_BUFFER_TOO_SMALL;
+    }
+    *packSize = (uint32_t)total;
+    return CM_SUCCESS;
+}
+
+static int32_t PackFindCertResult(const struct FindCertResult *result, struct CmBlob *outData)
+{
+    if (outData == NULL) {
+        return CMR_ERROR_NULL_POINTER;
+    }
+    uint32_t outOffset = 0;
+    int32_t ret = CopyUint32ToBuffer(result->count, outData, &outOffset);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("copy count to buffer failed");
+        return ret;
+    }
+    for (uint32_t i = 0; i < result->count; i++) {
+        struct CmBlob uriBlob = { strlen(result->certInfos[i].uri) + 1,
+            (uint8_t *)result->certInfos[i].uri };
+        ret = CopyBlobToBuffer(&uriBlob, outData, &outOffset);
+        if (ret != CM_SUCCESS) {
+            return ret;
+        }
+        ret = CopyUint32ToBuffer(result->certInfos[i].type, outData, &outOffset);
+        if (ret != CM_SUCCESS) {
+            return ret;
+        }
+        struct CmBlob aliasBlob = { strlen(result->certInfos[i].alias) + 1,
+            (uint8_t *)result->certInfos[i].alias };
+        ret = CopyBlobToBuffer(&aliasBlob, outData, &outOffset);
+        if (ret != CM_SUCCESS) {
+            return ret;
+        }
+        ret = CopyUint32ToBuffer(result->certInfos[i].state, outData, &outOffset);
+        if (ret != CM_SUCCESS) {
+            return ret;
+        }
+        struct CmBlob subjectBlob = { strlen(result->certInfos[i].subjectName) + 1,
+            (uint8_t *)result->certInfos[i].subjectName };
+        ret = CopyBlobToBuffer(&subjectBlob, outData, &outOffset);
+        if (ret != CM_SUCCESS) {
+            return ret;
+        }
+        ret = CopyUint32ToBuffer(result->certInfos[i].scope, outData, &outOffset);
+        if (ret != CM_SUCCESS) {
+            return ret;
+        }
+        ret = CopyBlobToBuffer(&result->certInfos[i].certData, outData, &outOffset);
+        if (ret != CM_SUCCESS) {
+            return ret;
+        }
+    }
+    return CM_SUCCESS;
+}
+
+/* call the engine and pack the result into a buffer sized to the actual result */
+static int32_t BuildFindCertResponse(const struct CmContext *cmContext, const struct FindCertRequest *request,
+    struct CmBlob *response)
+{
+    struct FindCertResult result;
+    (void)memset_s(&result, sizeof(result), 0, sizeof(result));
+
+    int32_t ret = CmServiceFindCertificate(cmContext, request, &result);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("CmServiceFindCertificate fail, ret = %d", ret);
+        return ret;
+    }
+
+    uint32_t packSize = 0;
+    ret = CalcFindCertResultPackSize(&result, &packSize);
+    if (ret != CM_SUCCESS) {
+        CmFreeFindCertResultInner(&result);
+        return ret;
+    }
+    response->data = (uint8_t *)CmMalloc(packSize);
+    if (response->data == NULL) {
+        CM_LOG_E("malloc response failed, size: %u", packSize);
+        CmFreeFindCertResultInner(&result);
+        return CMR_ERROR_MALLOC_FAIL;
+    }
+    response->size = packSize;
+    ret = PackFindCertResult(&result, response);
+    CmFreeFindCertResultInner(&result);
+    return ret;
+}
+
+static int32_t HandleFindCertificate(const struct CmBlob *paramSetBlob, struct CmBlob *response)
+{
+    struct CmBlob requestBlob = { 0, NULL };
+    struct CmContext cmContext = {0};
+    struct CmParamSet *paramSet = NULL;
+    struct CmParamOut params[] = {
+        { .tag = CM_TAG_PARAM0_BUFFER, .blob = &requestBlob },
+    };
+
+    int32_t ret = GetInputParams(paramSetBlob, &paramSet, &cmContext, params, CM_ARRAY_SIZE(params));
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("FindCertificate get input params failed, ret = %d", ret);
+        CmFreeParamSet(&paramSet);
+        return ret;
+    }
+
+    struct FindCertRequest request;
+    ret = UnpackFindCertRequest(&requestBlob, &request);
+    if (ret == CM_SUCCESS) {
+        ret = BuildFindCertResponse(&cmContext, &request, response);
+        CM_FREE_PTR(request.certTypes);
+    }
+    CmFreeParamSet(&paramSet);
+    return ret;
+}
+
+void CmIpcServiceFindCertificate(const struct CmBlob *paramSetBlob, struct CmBlob *outData,
+    const struct CmContext *context)
+{
+    (void)outData; /* result count is unbounded: reply is packed into a self-sized buffer */
+    struct CmBlob response = { 0, NULL };
+    int32_t ret = HandleFindCertificate(paramSetBlob, &response);
+    if (ret != CM_SUCCESS) {
+        CM_FREE_BLOB(response);
+    }
+    CmSendResponse(context, ret, (ret == CM_SUCCESS) ? &response : NULL);
+    CM_FREE_BLOB(response);
+    CM_LOG_I("leave CmIpcServiceFindCertificate: ret = %d", ret);
 }

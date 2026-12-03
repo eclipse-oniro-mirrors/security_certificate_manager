@@ -16,7 +16,8 @@
 #include "cm_napi_supports_ca_cert_dialog.h"
 
 #include "cm_log.h"
-#include "cm_dialog_api_common.h"
+#include "cm_metrics.h"
+#include "cm_napi_dialog_common.h"
 
 namespace CMNapi {
 using namespace OHOS::Security::CertManager::Dialog;
@@ -24,10 +25,17 @@ using namespace OHOS::Security::CertManager::Dialog;
 napi_value CMNapiSupportsCACertDialog(napi_env env, napi_callback_info info)
 {
     CM_LOG_I("supportsCACertDialog enter");
+    OHOS::Security::CertManager::CmMetricsReport report("supportsCACertDialog",
+        OHOS::Security::CertManager::CmMetricsKind::DIALOG);
+    report.Start();
     napi_value result = nullptr;
     bool isSupport = IsEnableCACertDialog();
-    NAPI_CALL(env, napi_get_boolean(env, isSupport, &result));
+    if (napi_get_boolean(env, isSupport, &result) != napi_ok) {
+        ThrowError(env, DIALOG_ERROR_GENERIC, "napi get boolean result error.", &report);
+        return nullptr;
+    }
     CM_LOG_I("supportsCACertDialog end, isSupport = %d", isSupport);
+    report.Finish(CM_SUCCESS);
     return result;
 }
 }  // namespace CMNapi
