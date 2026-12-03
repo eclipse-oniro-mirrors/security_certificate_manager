@@ -896,6 +896,27 @@ HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanDns, TestSize.Level0)
     FreeCertContext(cert);
 }
 
+/* CN/OU/O all empty, SAN DNS name with an embedded NUL byte -> alias is the text before the NUL */
+HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanDnsEmbeddedNul, TestSize.Level0)
+{
+    const std::string expect = "ab";
+    X509 *cert = InitCertContext(reinterpret_cast<const uint8_t *>(g_sanCertDnsEmbeddedNul),
+        strlen(g_sanCertDnsEmbeddedNul));
+    ASSERT_NE(cert, nullptr);
+    uint8_t aliasBuf[] = ""; /* empty alias: derive from the certificate */
+    struct CmBlob alias = { sizeof(aliasBuf), aliasBuf };
+    uint8_t subjBuf[MAX_LEN_SUBJECT_NAME] = {0};
+    struct CmBlob subjectName = { sizeof(subjBuf), subjBuf };
+    uint8_t dispBuf[MAX_LEN_CERT_ALIAS] = {0};
+    struct CmBlob displayName = { sizeof(dispBuf), dispBuf };
+
+    int32_t ret = GetSubjectNameAndUserCertAlias(cert, &alias, &subjectName, &displayName);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    EXPECT_STREQ(reinterpret_cast<char *>(displayName.data), expect.c_str());
+    EXPECT_EQ(displayName.size, expect.size() + 1);
+    FreeCertContext(cert);
+}
+
 /* CN/OU/O all empty, SAN email entry -> alias is the SAN email */
 HWTEST_F(CmX509Test, GetSubjectNameAndUserCertAliasSanEmail, TestSize.Level0)
 {

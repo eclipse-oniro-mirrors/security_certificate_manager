@@ -380,4 +380,26 @@ static char g_sanCertBmpBadDns[] =
     "SYQtyYatTg==\r\n"
     "-----END CERTIFICATE-----\r\n";
 
+/* subject: C=CN (no CN/OU/O), SAN: DNS with an embedded NUL byte (ab NUL c...):
+ * the alias is the text before the NUL, i.e. "ab" */
+static char g_sanCertDnsEmbeddedNul[] =
+    "-----BEGIN CERTIFICATE-----\r\n"
+    "MIICxTCCAa2gAwIBAgIBAjANBgkqhkiG9w0BAQsFADANMQswCQYDVQQGEwJDTjAe\r\n"
+    "Fw0yNjEyMDMwMTA5NDVaFw00NjExMjgwMTA5NDVaMA0xCzAJBgNVBAYTAkNOMIIB\r\n"
+    "IjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAx1kkQwot2Z0bDcwoJ2xEfB8E\r\n"
+    "oCEbyOg3+gjy3OKlC+WIRxD1PI/JgSi+eLKRuNVgo+PQ/UKAvQutWmnEkSyh46HF\r\n"
+    "8dfxque8lhEJnoNiBvi1x3Qz2x6i/lvywO/hoy2t8poVK4ugd7vqPMj133UJJOH2\r\n"
+    "P+XrXyI0en6T3UhQGnta6MytS6U5QwHFp6q6AY4ssouggpQyWnc1ACrHcON8LVoB\r\n"
+    "nhNWCxaY8FDnFTj5gK85WOCnmpo7OsysQyZNzIlB8wK/p57aZO49tdiqOc/a8bXV\r\n"
+    "/KjOUhttKd2LS+6bC6MVtAfbFqS0sBCo9NLtE8QdxfvXHAOaXYfYpa37N/WUpwID\r\n"
+    "AQABozAwLjAsBgNVHREEJTAjgiFhYgBjLmVtYmVkZGVkLW51bC5vcGVuaGFybW9u\r\n"
+    "eS5jb20wDQYJKoZIhvcNAQELBQADggEBAGpSzvbkgJdEfpYx8VZLM7b8LaGoYul/\r\n"
+    "t7A0cq1naThbOX5aPHtoXhdEZjEyNcN67CwGOl9wdht2+kTjkUCickqFBUPNQEp3\r\n"
+    "SvK8uxBNYdBBjcVLCSkmxV5nxebrn5YGMpEd+9tWBjBlRlDYSdzycIguN0xcLNDn\r\n"
+    "jrqTCmeqFHiL/k6EmSm0IuoGdp3b/ifismWPLYpNAdx0p1/Yad2FvaEwg+cqBCrV\r\n"
+    "N+e7TQSQkzC/JD5EsVMooZ4++0hSOfGBEBl/da8jKasof7N5K2kQEmh1j+GWFGxZ\r\n"
+    "6IGb6Ul4t2B/y1+NaWJbb6v7LXm/fly8ukC5NUlO5IiBfouvbiGsCog=\r\n"
+    "-----END CERTIFICATE-----\r\n";
+
+
 #endif /* CM_CERT_DATA_SAN_BOUNDARY_H */

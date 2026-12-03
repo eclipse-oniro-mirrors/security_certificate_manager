@@ -386,13 +386,15 @@ static int32_t CopyGeneralNameString(const ASN1_STRING *asnStr, char *outBuf, ui
     if (length < 0) { /* malformed string data, e.g. an invalid BMPString */
         return CMR_ERROR_INVALID_CERT_FORMAT;
     }
+    /* the UTF-8 bytes may contain embedded NULs; the text ends at the first one */
+    size_t textLen = strnlen(data, (size_t)length);
     /* strncpy_s fails exactly when the text does not fit into outBuf */
-    if (strncpy_s(outBuf, outBufMaxSize, data, (size_t)length) != EOK) {
+    if (strncpy_s(outBuf, outBufMaxSize, data, textLen) != EOK) {
         OPENSSL_free(data);
         return CMR_ERROR_BUFFER_TOO_SMALL;
     }
     OPENSSL_free(data);
-    return length;
+    return (int32_t)textLen;
 }
 
 /* Copy one SAN IP entry as the dotted/colon text form, return its length. */
