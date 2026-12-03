@@ -1199,18 +1199,18 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineInstallMultiUserCertLock_001, TestSize
     std::vector<uint8_t> outData(outSize, 0);
     struct CmBlob certUri = { outSize, outData.data() };
 
-    std::atomic<bool> finished = false;
-    std::atomic<int32_t> retCode = CM_SUCCESS;
+    /* a value no engine api can return: marks the install as still in flight,
+     * so the single shared result doubles as the completion flag */
+    constexpr int32_t installRunning = INT32_MIN;
+    std::atomic<int32_t> retCode = installRunning;
     CmAcquireUserCertStoreLock();
-    std::thread worker([&context, &userCert, &certAlias, &certUri, &finished, &retCode]() {
+    std::thread worker([&context, &userCert, &certAlias, &certUri, &retCode]() {
         retCode = CmInstallMultiUserCert(&context, &userCert, &certAlias, CERT_STATUS_ENABLED, &certUri);
-        finished = true;
     });
     usleep(300 * 1000); /* the count decision must wait for the lock */
-    EXPECT_FALSE(finished) << "the count check completed while the store lock was held";
+    EXPECT_EQ(retCode.load(), installRunning) << "the count check completed while the store lock was held";
     CmReleaseUserCertStoreLock();
     worker.join();
-    EXPECT_TRUE(finished);
     EXPECT_EQ(retCode.load(), CMR_ERROR_MAX_CERT_COUNT_REACHED);
 }
 
