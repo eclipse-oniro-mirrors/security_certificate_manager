@@ -165,11 +165,12 @@ void CmDialogCallbackStub::HoldSelf()
 void CmDialogCallbackStub::Cancel()
 {
     bool expected = false;
-    delivered_.compare_exchange_strong(expected, true);
-    /* the sync-failure path runs after HoldSelf: drop the self reference so
-     * the stub is destroyed instead of leaking in the already-delivered state */
-    std::lock_guard<std::mutex> lock(selfHoldMutex_);
-    selfHold_ = nullptr;
+    if (delivered_.compare_exchange_strong(expected, true)) {
+        /* the sync-failure path runs after HoldSelf: drop the self reference so
+        * the stub is destroyed instead of leaking in the already-delivered state */
+        std::lock_guard<std::mutex> lock(selfHoldMutex_);
+        selfHold_ = nullptr;
+    }
 }
 
 void CmDialogCallbackStub::Deliver(int32_t result)

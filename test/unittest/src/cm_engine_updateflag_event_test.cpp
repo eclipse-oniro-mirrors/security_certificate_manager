@@ -17,10 +17,12 @@
 
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <dirent.h>
 #include <ftw.h>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -30,6 +32,7 @@
 #include "cert_manager_status.h"
 #include "cert_manager_storage.h"
 #include "cert_manager_updateflag.h"
+#include "cm_cert_data_p7b.h"
 #include "cm_cert_data_part1_rsa.h"
 #include "cm_cert_data_user.h"
 #include "cm_cert_property_rdb.h"
@@ -61,8 +64,8 @@ const std::vector<std::string> NEEDED_ROOTS = {
 };
 std::vector<std::string> g_createdRoots;
 
-/* rdb rows created directly by the cases below; the event cleanup only
- * removes rows of user ca certificates, so the rest is deleted here */
+/* rdb rows created directly by the cases below; the teardown deletes them
+ * so that a failing case cannot leak rows into the next one */
 std::vector<std::string> g_trackedUris;
 
 /* snapshot of the global update.flag state, restored after every case */
@@ -566,6 +569,50 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineSetStatusBackupCert_001, TestSize.Leve
 }
 
 /**
+ * @tc.name: CmEngineSetStatusBackupCert_002
+ * @tc.desc: a regular file squatting on the config user id path fails the backup check.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineSetStatusBackupCert_002, TestSize.Level0)
+{
+    const std::string uri = "oh:t=c;o=EngineStConf;u=8899;a=889901";
+    uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+    ASSERT_EQ(strcpy_s(reinterpret_cast<char *>(uriBuf), sizeof(uriBuf), uri.c_str()), EOK);
+    struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
+    struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
+
+    /* the config user id path exists as a regular file: creating the uid
+     * level config directory below it fails */
+    const uint8_t junk[] = "junk";
+    ASSERT_EQ(CmFileWrite(CERT_BACKUP_CONFIG_ROOT_DIR, std::to_string(TEST_UE_USER).c_str(), 0, junk,
+        sizeof(junk)), CMR_OK);
+
+    EXPECT_EQ(CmSetStatusBackupCert(&context, &certUri, CM_USER_TRUSTED_STORE, CERT_STATUS_ENANLED),
+        CMR_ERROR_MAKE_DIR_FAIL);
+}
+
+/**
+ * @tc.name: CmEngineSetStatusBackupCert_003
+ * @tc.desc: a certificate file with garbage content fails the backup conversion.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineSetStatusBackupCert_003, TestSize.Level0)
+{
+    const std::string uri = "oh:t=c;o=EngineStGarb;u=8899;a=889901";
+    const std::string uidDir = MakeStoreUidDir(USER_CA_STORE, TEST_UE_USER, TEST_UE_UID);
+    const uint8_t garbage[] = "not-a-cert";
+    ASSERT_EQ(CmFileWrite(uidDir.c_str(), uri.c_str(), 0, garbage, sizeof(garbage)), CMR_OK);
+
+    uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+    ASSERT_EQ(strcpy_s(reinterpret_cast<char *>(uriBuf), sizeof(uriBuf), uri.c_str()), EOK);
+    struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
+    struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
+
+    /* the file is read raw, but the backup cannot parse it as a certificate */
+    EXPECT_EQ(CmSetStatusBackupCert(&context, &certUri, CM_USER_TRUSTED_STORE, CERT_STATUS_ENANLED), CM_FAILURE);
+}
+
+/**
  * @tc.name: CmEngineDeleteProcessInfoUser_001
  * @tc.desc: the user removed event wipes the whole user subtree including backups.
  * @tc.type: FUNC
@@ -593,7 +640,7 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoUser_001, TestSize.Le
     ASSERT_EQ(QueryCertProperty(caUri.c_str(), &prop), CM_SUCCESS);
     EXPECT_STRNE(prop.uri, "");
 
-    /* private credential with a property row; the event cleanup keeps its row */
+    /* private credential with a property row; the event cleanup removes file and row together */
     const std::string priUri = "oh:t=ak;o=EngineEvPri;u=8899;a=889901";
     const std::string priUidDir = MakeStoreUidDir(PRI_CREDNTIAL_STORE, TEST_UE_USER, TEST_UE_UID);
     ASSERT_EQ(CmFileWrite(priUidDir.c_str(), priUri.c_str(), 0, pemData, strlen(g_certData06)), CMR_OK);
@@ -629,10 +676,375 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoUser_001, TestSize.Le
     EXPECT_NE(CmIsDirExist((std::string(CREDNTIAL_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
     EXPECT_NE(CmIsDirExist((std::string(SYS_CREDNTIAL_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
 
-    /* the private credential row outlives the event cleanup and is removed by TearDown */
+    /* the private credential row is deleted together with its file */
     (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
     ASSERT_EQ(QueryCertProperty(priUri.c_str(), &prop), CM_SUCCESS);
-    EXPECT_STRNE(prop.uri, "");
+    EXPECT_STREQ(prop.uri, "");
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoBackup_001
+ * @tc.desc: config and backup cleanup failures are swallowed by the event handler.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoBackup_001, TestSize.Level0)
+{
+    const uint8_t junk[] = "junk";
+
+    /* the config user id path exists as a regular file: the config
+     * traversal and the config dir removal both fail */
+    ASSERT_EQ(CmFileWrite(CERT_BACKUP_CONFIG_ROOT_DIR, std::to_string(TEST_UE_USER).c_str(), 0, junk,
+        sizeof(junk)), CMR_OK);
+
+    /* the backup user id directory contains a nested non-empty junk directory */
+    const std::string backupUserIdDir = std::string(CERT_BACKUP_ROOT_DIR) + "/" + std::to_string(TEST_UE_USER);
+    MakeDirOrExists(backupUserIdDir);
+    MakeDirOrExists(backupUserIdDir + "/junk");
+    ASSERT_EQ(CmFileWrite((backupUserIdDir + "/junk").c_str(), "keep", 0, junk, sizeof(junk)), CMR_OK);
+
+    /* both sides fail but the event still completes cleanly */
+    struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+
+    /* the unremovable junk survives and is cleaned by the fixture */
+    EXPECT_EQ(CmIsDirExist((backupUserIdDir + "/junk").c_str()), CMR_OK);
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoBackup_002
+ * @tc.desc: a failing backup cleanup with a clean config side is the first recorded failure.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoBackup_002, TestSize.Level0)
+{
+    const uint8_t junk[] = "junk";
+
+    /* only the backup user id directory contains unremovable junk: the
+     * auto-created config side stays clean, so the backup failure is the
+     * first and only one */
+    const std::string backupUserIdDir = std::string(CERT_BACKUP_ROOT_DIR) + "/" + std::to_string(TEST_UE_USER);
+    MakeDirOrExists(backupUserIdDir);
+    MakeDirOrExists(backupUserIdDir + "/junk");
+    ASSERT_EQ(CmFileWrite((backupUserIdDir + "/junk").c_str(), "keep", 0, junk, sizeof(junk)), CMR_OK);
+
+    struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+
+    EXPECT_EQ(CmIsDirExist((backupUserIdDir + "/junk").c_str()), CMR_OK);
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoBackup_003
+ * @tc.desc: a user without any backup data is cleaned up without leftovers.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoBackup_003, TestSize.Level0)
+{
+    /* nothing was ever backed up for the user: the event auto-creates and
+     * empties the user level directories and completes cleanly */
+    struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+    EXPECT_NE(CmIsDirExist((std::string(CERT_BACKUP_ROOT_DIR) + "/" + std::to_string(TEST_UE_USER)).c_str()),
+        CMR_OK);
+}
+
+/* Round-robin installs over the subjects, like an ipc worker hammering the
+ * store while the user removed event thread keeps cleaning it up; the
+ * per-call results are irrelevant, only the post-quiesce state matters. */
+static void RaceInstallUserCerts(const struct CmContext *context, const struct CmBlob *certSources,
+    uint32_t subjectNum, const struct CmBlob *certAlias)
+{
+    if (subjectNum == 0) {
+        return;
+    }
+    constexpr int32_t installRounds = 90;
+    for (int32_t round = 0; round < installRounds; ++round) {
+        uint8_t raceUriBuf[MAX_LEN_URI] = { 0 };
+        struct CmBlob raceUri = { sizeof(raceUriBuf), raceUriBuf };
+        (void)CmInstallUserCert(context, &certSources[round % subjectNum], certAlias, 0, &raceUri);
+    }
+}
+
+/* A torn install whose cert file the cleanup already removed leaves an rdb
+ * row that no later dir traversal will ever visit again: none of the uris
+ * may survive the quiescing cleanup. */
+static void VerifyNoOrphanRdbRows(const std::vector<std::string> &uris)
+{
+    for (const auto &uri : uris) {
+        struct CertProperty prop;
+        (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
+        ASSERT_EQ(QueryCertProperty(uri.c_str(), &prop), CM_SUCCESS);
+        EXPECT_STREQ(prop.uri, "") << "orphan rdb row survived the user removal cleanup: " << uri;
+    }
+}
+
+/* One synchronous pass over every subject first: it warms up the store
+ * trees and yields the uri every later round of that subject reuses. */
+static void WarmUpInstallSubjects(const struct CmContext *context, const struct CmBlob *certSources,
+    uint32_t subjectNum, const struct CmBlob *certAlias, std::vector<std::string> &uris)
+{
+    for (uint32_t subject = 0; subject < subjectNum; ++subject) {
+        uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+        struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
+        ASSERT_EQ(CmInstallUserCert(context, &certSources[subject], certAlias, 0, &certUri), CM_SUCCESS)
+            << "warm up install failed for subject " << subject;
+        uris.emplace_back(reinterpret_cast<char *>(uriBuf));
+        TrackRdbUri(uris.back());
+    }
+}
+
+/* At rest every uri is either fully installed or fully removed: a row
+ * without its file or a file without its row is a torn interleave. */
+static void VerifyRowFileConsistency(const std::string &uidDir, const std::vector<std::string> &uris)
+{
+    for (const auto &uri : uris) {
+        struct CertProperty prop;
+        (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
+        ASSERT_EQ(QueryCertProperty(uri.c_str(), &prop), CM_SUCCESS);
+        const bool rowPresent = (strcmp(prop.uri, "") != 0);
+        const bool filePresent = (CmIsFileExist(uidDir.c_str(), uri.c_str()) == CMR_OK);
+        EXPECT_EQ(rowPresent, filePresent) << "torn state for " << uri;
+    }
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoConcurrent_001
+ * @tc.desc: a user removed cleanup racing an in-flight user cert install
+ *           must not tear the store state; after a quiescing cleanup no
+ *           orphan rdb row and no store residue of the user may survive.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoConcurrent_001, TestSize.Level0)
+{
+    const struct CmContext installCtx = BuildContext(TEST_UE_USER, TEST_UE_UID);
+    /* six distinct subjects: a torn install of one subject is not healed by
+     * installs of the other subjects, so every subject is one independent
+     * chance for the unsynchronized interleaving to leave state behind */
+    struct CmBlob certSources[] = {
+        { sizeof(g_certData01), const_cast<uint8_t *>(g_certData01) },
+        { sizeof(g_certData02), const_cast<uint8_t *>(g_certData02) },
+        { sizeof(g_certData03), const_cast<uint8_t *>(g_certData03) },
+        { sizeof(g_certData05), const_cast<uint8_t *>(g_certData05) },
+        { strlen(g_certData06) + 1, reinterpret_cast<uint8_t *>(g_certData06) },
+        { sizeof(g_certData07), const_cast<uint8_t *>(g_certData07) },
+    };
+    constexpr uint32_t subjectNum = sizeof(certSources) / sizeof(certSources[0]);
+    uint8_t aliasData[] = "";
+    struct CmBlob emptyAlias = { sizeof(aliasData), aliasData };
+
+    /* one synchronous pass over every subject first: it warms up the store
+     * trees and yields the uri every later round of that subject reuses */
+    std::vector<std::string> uris;
+    WarmUpInstallSubjects(&installCtx, certSources, subjectNum, &emptyAlias, uris);
+
+    /* the install thread and the user removed event thread interleave like
+     * an ipc worker against the common event subscriber */
+    std::atomic<bool> installDone = false;
+    std::thread installer([&installCtx, &certSources, &emptyAlias, &installDone]() {
+        RaceInstallUserCerts(&installCtx, certSources, subjectNum, &emptyAlias);
+        installDone = true;
+    });
+    const struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    std::thread eventLoop([&userEvent, &installDone]() {
+        while (!installDone.load()) {
+            (void)CmDeleteProcessInfo(&userEvent);
+        }
+    });
+    installer.join();
+    eventLoop.join();
+
+    /* quiesce with both threads joined: whatever survived the race, one
+     * final cleanup must be able to remove it completely */
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+    VerifyNoOrphanRdbRows(uris);
+
+    /* no cert file, backup or config residue of the removed user survives */
+    EXPECT_NE(CmIsDirExist((std::string(USER_CA_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+    EXPECT_NE(CmIsDirExist((std::string(CERT_BACKUP_CONFIG_ROOT_DIR) + "/" + std::to_string(TEST_UE_USER)).c_str()),
+        CMR_OK);
+    EXPECT_NE(CmIsDirExist((std::string(CERT_BACKUP_ROOT_DIR) + "/" + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+}
+
+/**
+ * @tc.name: CmEngineUninstallUserCertConcurrent_001
+ * @tc.desc: bulk uninstalls racing in-flight installs of the same subjects
+ *           must not tear the store: the bulk uninstall deletes rdb rows
+ *           only for the files its directory snapshot saw, so an install
+ *           landing mid-uninstall leaves an orphan row that neither a
+ *           later bulk uninstall nor the event cleanup ever visits again.
+ *           (the single-removal variant of the same race only produces
+ *           transient tears: its row-delete-first policy cleans orphan
+ *           rows itself, so the persistent shape is the bulk one.)
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineUninstallUserCertConcurrent_001, TestSize.Level0)
+{
+    const struct CmContext storeCtx = BuildContext(TEST_UE_USER, TEST_UE_UID);
+    /* six distinct subjects: every subject is one independent chance for
+     * the unsynchronized interleaving to leave torn state behind */
+    struct CmBlob certSources[] = {
+        { sizeof(g_certData01), const_cast<uint8_t *>(g_certData01) },
+        { sizeof(g_certData02), const_cast<uint8_t *>(g_certData02) },
+        { sizeof(g_certData03), const_cast<uint8_t *>(g_certData03) },
+        { sizeof(g_certData05), const_cast<uint8_t *>(g_certData05) },
+        { strlen(g_certData06) + 1, reinterpret_cast<uint8_t *>(g_certData06) },
+        { sizeof(g_certData07), const_cast<uint8_t *>(g_certData07) },
+    };
+    constexpr uint32_t subjectNum = sizeof(certSources) / sizeof(certSources[0]);
+    uint8_t aliasData[] = "";
+    struct CmBlob emptyAlias = { sizeof(aliasData), aliasData };
+
+    /* warm-up pass: learn the deterministic uri of every subject */
+    std::vector<std::string> uris;
+    WarmUpInstallSubjects(&storeCtx, certSources, subjectNum, &emptyAlias, uris);
+
+    std::atomic<bool> installDone = false;
+    constexpr int32_t installRounds = 90;
+    std::thread installer([&storeCtx, &certSources, &emptyAlias, &installDone]() {
+        for (int32_t round = 0; round < installRounds; ++round) {
+            for (uint32_t subject = 0; subject < subjectNum; ++subject) {
+                uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+                struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
+                (void)CmInstallUserCert(&storeCtx, &certSources[subject], &emptyAlias, 0, &certUri);
+            }
+        }
+        installDone = true;
+    });
+    std::thread uninstaller([&storeCtx, &installDone]() {
+        while (!installDone.load()) {
+            (void)CmUninstallAllUserCert(&storeCtx);
+        }
+    });
+    installer.join();
+    uninstaller.join();
+
+    /* at rest every uri is either fully installed or fully removed: a row
+     * without its file or a file without its row is a torn interleave */
+    const std::string uidDir = std::string(USER_CA_STORE) + std::to_string(TEST_UE_USER) + "/" +
+        std::to_string(TEST_UE_UID);
+    VerifyRowFileConsistency(uidDir, uris);
+
+    /* quiesce with both threads joined: the event cleanup walks the
+     * directory tree, so an orphan row that no file points to anymore is
+     * never visited and must be caught by the row check below */
+    const struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+    VerifyNoOrphanRdbRows(uris);
+
+    /* no cert file, backup config or backup data of the user survives the
+     * cleanup: even the directory shells must be gone, the cleanup walks
+     * both sides of the backup pair independently */
+    EXPECT_NE(CmIsDirExist((std::string(USER_CA_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+    EXPECT_NE(CmIsDirExist((std::string(CERT_BACKUP_CONFIG_ROOT_DIR) + "/" +
+        std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+    EXPECT_NE(CmIsDirExist((std::string(CERT_BACKUP_ROOT_DIR) + "/" +
+        std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoAppCertCleanup_001
+ * @tc.desc: the user removed event deletes the credential rdb rows together
+ *           with their files and huks keys in all three credential stores;
+ *           a row must not outlive its file.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoAppCertCleanup_001, TestSize.Level0)
+{
+    const struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
+    const uint8_t *pemData = reinterpret_cast<const uint8_t *>(g_certData06);
+    const uint32_t pemLen = strlen(g_certData06);
+
+    /* file + row pairs in every credential store, the way an install leaves
+     * them behind (the huks key itself is not needed for the check) */
+    const std::string priUri = "oh:t=ak;o=EvCleanupPri;u=8899;a=889901";
+    const std::string pubUri = "oh:t=ak;o=EvCleanupPub;u=8899;a=889901";
+    const std::string sysUri = "oh:t=sk;o=EvCleanupSys;u=8899;a=889901";
+    const std::string priDir = MakeStoreUidDir(PRI_CREDNTIAL_STORE, TEST_UE_USER, TEST_UE_UID);
+    const std::string pubDir = MakeStoreUidDir(CREDNTIAL_STORE, TEST_UE_USER, TEST_UE_UID);
+    const std::string sysDir = MakeStoreUidDir(SYS_CREDNTIAL_STORE, TEST_UE_USER, TEST_UE_UID);
+    ASSERT_EQ(CmFileWrite(priDir.c_str(), priUri.c_str(), 0, pemData, pemLen), CMR_OK);
+    ASSERT_EQ(CmFileWrite(pubDir.c_str(), pubUri.c_str(), 0, pemData, pemLen), CMR_OK);
+    ASSERT_EQ(CmFileWrite(sysDir.c_str(), sysUri.c_str(), 0, pemData, pemLen), CMR_OK);
+    ASSERT_EQ(InsertCertRow(&context, priUri, "EvCleanupPri", CM_PRI_CREDENTIAL_STORE,
+        CM_AUTH_STORAGE_LEVEL_EL1), CM_SUCCESS);
+    ASSERT_EQ(InsertCertRow(&context, pubUri, "EvCleanupPub", CM_CREDENTIAL_STORE,
+        CM_AUTH_STORAGE_LEVEL_EL2), CM_SUCCESS);
+    ASSERT_EQ(InsertCertRow(&context, sysUri, "EvCleanupSys", CM_SYS_CREDENTIAL_STORE,
+        CM_AUTH_STORAGE_LEVEL_EL1), CM_SUCCESS);
+    TrackRdbUri(priUri);
+    TrackRdbUri(pubUri);
+    TrackRdbUri(sysUri);
+
+    /* the user removed event uses the invalid uid marker */
+    struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+
+    /* the credential files are gone ... */
+    EXPECT_NE(CmIsFileExist(priDir.c_str(), priUri.c_str()), CMR_OK);
+    EXPECT_NE(CmIsFileExist(pubDir.c_str(), pubUri.c_str()), CMR_OK);
+    EXPECT_NE(CmIsFileExist(sysDir.c_str(), sysUri.c_str()), CMR_OK);
+    /* ... and no rdb row outlives its file */
+    VerifyNoOrphanRdbRows({ priUri, pubUri, sysUri });
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoAppCertConcurrent_001
+ * @tc.desc: a user removed cleanup racing an in-flight credential install
+ *           must not tear the credential store state; after a quiescing
+ *           cleanup neither a cert subtree nor an rdb row of the removed
+ *           user may survive.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoAppCertConcurrent_001, TestSize.Level0)
+{
+    MockHapToken mockHap;
+    struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
+    uint8_t probeBuf[MAX_LEN_URI] = { 0 };
+    struct CmBlob probeUri = { sizeof(probeBuf), probeBuf };
+
+    /* the whole case needs a working huks (the install imports the key
+     * first); probe once and skip cleanly where huks is unavailable */
+    if (InstallPublicCredential("EngineEvRaceProbe", &context, &probeUri) != CM_SUCCESS) {
+        GTEST_SKIP() << "huks credential install unavailable on this environment";
+    }
+
+    const std::vector<std::string> aliases = {
+        "EngineEvRaceCred0", "EngineEvRaceCred1", "EngineEvRaceCred2",
+        "EngineEvRaceCred3", "EngineEvRaceCred4", "EngineEvRaceCred5",
+    };
+    std::vector<std::string> credUris(aliases.size());
+    std::atomic<bool> installDone = false;
+    std::thread installer([&context, &aliases, &credUris, &installDone]() {
+        constexpr int32_t installRounds = 90;
+        for (int32_t round = 0; round < installRounds; ++round) {
+            const uint32_t slot = round % aliases.size();
+            uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+            struct CmBlob keyUri = { sizeof(uriBuf), uriBuf };
+            if (InstallPublicCredential(aliases[slot], &context, &keyUri) == CM_SUCCESS) {
+                credUris[slot] = std::string(reinterpret_cast<char *>(uriBuf));
+            }
+        }
+        installDone = true;
+    });
+    const struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    std::thread eventLoop([&userEvent, &installDone]() {
+        while (!installDone.load()) {
+            (void)CmDeleteProcessInfo(&userEvent);
+        }
+    });
+    installer.join();
+    eventLoop.join();
+
+    /* quiesce with both threads joined */
+    ASSERT_EQ(CmDeleteProcessInfo(&userEvent), CM_SUCCESS);
+
+    /* no credential subtree of the removed user survives */
+    EXPECT_NE(CmIsDirExist((std::string(PRI_CREDNTIAL_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+    EXPECT_NE(CmIsDirExist((std::string(CREDNTIAL_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+    EXPECT_NE(CmIsDirExist((std::string(SYS_CREDNTIAL_STORE) + std::to_string(TEST_UE_USER)).c_str()), CMR_OK);
+    /* and no credential rdb row either */
+    credUris.emplace_back(reinterpret_cast<char *>(probeBuf));
+    VerifyNoOrphanRdbRows(credUris);
 }
 
 /**
@@ -721,4 +1133,115 @@ HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoGrant_001, TestSize.L
 
     /* remove the credential again */
     ASSERT_EQ(CmRemoveAppCert(&context, &keyUri, CM_CREDENTIAL_STORE), CM_SUCCESS);
+}
+
+/**
+ * @tc.name: CmEngineSetStatusBackupCertLock_001
+ * @tc.desc: the backup status transition holds the user cert store lock:
+ *           an uninstall or the user removed cleanup holding the lock
+ *           must block the backup writer, or the read-cert ->
+ *           write-backup window interleaves a removal and leaves an
+ *           orphan backup and config pair for a certificate that is
+ *           already gone.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineSetStatusBackupCertLock_001, TestSize.Level0)
+{
+    const struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
+    const std::string uri = "oh:t=c;o=EngineSetLock;u=8899;a=889901";
+    uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+    ASSERT_EQ(strcpy_s(reinterpret_cast<char *>(uriBuf), sizeof(uriBuf), uri.c_str()), EOK);
+    struct CmBlob certUri = { sizeof(uriBuf), uriBuf };
+
+    /* both status directions must serialize like the install and
+     * uninstall transactions do */
+    const uint32_t statuses[] = { CERT_STATUS_ENANLED, CERT_STATUS_DISABLED };
+    for (const uint32_t status : statuses) {
+        std::atomic<bool> finished = false;
+        CmAcquireUserCertStoreLock();
+        std::thread worker([&context, &certUri, status, &finished]() {
+            (void)CmSetStatusBackupCert(&context, &certUri, CM_USER_TRUSTED_STORE, status);
+            finished = true;
+        });
+        usleep(300 * 1000); /* the transition must wait for the lock */
+        EXPECT_FALSE(finished) << "status " << status << " transition completed while the store lock was held";
+        CmReleaseUserCertStoreLock();
+        worker.join();
+        EXPECT_TRUE(finished);
+    }
+}
+
+/**
+ * @tc.name: CmEngineInstallMultiUserCertLock_001
+ * @tc.desc: the multi certificate install decides the store count under
+ *           the user cert store lock: a count check running outside the
+ *           lock races a concurrent install and lets a batch land past
+ *           the limit. With the lock held by a concurrent transaction
+ *           the count decision must wait.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineInstallMultiUserCertLock_001, TestSize.Level0)
+{
+    const struct CmContext context = BuildContext(TEST_UE_USER, TEST_UE_UID);
+    /* saturate the user ca store count: whatever the p7b chain size is,
+     * the batch must be rejected by the count check */
+    const std::string uidDir = MakeStoreUidDir(USER_CA_STORE, TEST_UE_USER, TEST_UE_UID);
+    for (uint32_t i = 0; i < MAX_COUNT_CERTIFICATE; ++i) {
+        CreateEmptyFile(uidDir + "/seed" + std::to_string(i));
+    }
+
+    struct CmBlob userCert = g_p7bUserCert;
+    uint8_t aliasBuf[MAX_LEN_CERT_ALIAS] = { 0 };
+    ASSERT_EQ(strcpy_s(reinterpret_cast<char *>(aliasBuf), sizeof(aliasBuf), "MultiLock"), EOK);
+    struct CmBlob certAlias = { sizeof("MultiLock"), aliasBuf };
+    constexpr uint32_t multiCertSlots = 16; /* the p7b chain stays below this */
+    const uint32_t outSize = sizeof(uint32_t) + multiCertSlots * MAX_LEN_URI;
+    std::vector<uint8_t> outData(outSize, 0);
+    struct CmBlob certUri = { outSize, outData.data() };
+
+    /* a value no engine api can return: marks the install as still in flight,
+     * so the single shared result doubles as the completion flag */
+    constexpr int32_t installRunning = INT32_MIN;
+    std::atomic<int32_t> retCode = installRunning;
+    CmAcquireUserCertStoreLock();
+    std::thread worker([&context, &userCert, &certAlias, &certUri, &retCode]() {
+        retCode = CmInstallMultiUserCert(&context, &userCert, &certAlias, CERT_STATUS_ENABLED, &certUri);
+    });
+    usleep(300 * 1000); /* the count decision must wait for the lock */
+    EXPECT_EQ(retCode.load(), installRunning) << "the count check completed while the store lock was held";
+    CmReleaseUserCertStoreLock();
+    worker.join();
+    EXPECT_EQ(retCode.load(), CMR_ERROR_MAX_CERT_COUNT_REACHED);
+}
+
+/**
+ * @tc.name: CmEngineDeleteProcessInfoBackupShell_001
+ * @tc.desc: the user removed cleanup must reach the backup side even
+ *           when the config side cannot be fully removed: an un
+ *           removable entry in the config uid directory fails the
+ *           non recursive DirRemove of the config userId directory,
+ *           and the early return skips the backup side, leaving an
+ *           empty backup directory shell behind that nothing else
+ *           ever removes.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineUpdateEventTest, CmEngineDeleteProcessInfoBackupShell_001, TestSize.Level0)
+{
+    /* the config uid directory holds a sub directory: the uid layer
+     * listing only takes regular files, so the stub survives every
+     * removal and the config side directories cannot be deleted */
+    char confUidDir[CERT_MAX_PATH_LEN] = { 0 };
+    ASSERT_EQ(CmGetCertConfUidDir(TEST_UE_USER, TEST_UE_UID, confUidDir, sizeof(confUidDir)), CM_SUCCESS);
+    const std::string stubDir = std::string(confUidDir) + "/stub";
+    ASSERT_EQ(mkdir(stubDir.c_str(), 0700), 0);
+
+    /* the backup user directory is an empty shell */
+    char backupDir[CERT_MAX_PATH_LEN] = { 0 };
+    ASSERT_EQ(CmGetCertBackupDir(TEST_UE_USER, backupDir, sizeof(backupDir)), CM_SUCCESS);
+    ASSERT_EQ(CmIsDirExist(backupDir), CMR_OK);
+
+    const struct CmContext userEvent = BuildContext(TEST_UE_USER, INVALID_VALUE);
+    (void)CmDeleteProcessInfo(&userEvent);
+
+    EXPECT_NE(CmIsDirExist(backupDir), CMR_OK) << "empty backup directory shell survived the user removal cleanup";
 }

@@ -481,20 +481,25 @@ static int32_t GetUriAndDeleteRdbData(const char *filePath, struct CmBlob *uriBl
         return ret;
     }
 
+    /* The level only steers the key deletion below: an unreadable row
+     * must not skip the row and key cleanup, so fall back to the
+     * default level and keep going */
     ret = GetRdbAuthStorageLevel(uriBlob, level);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("get rdb auth storage level failed, ret = %d", ret);
-        return ret;
+        *level = CM_AUTH_STORAGE_LEVEL_EL1;
     }
     if (*level == ERROR_LEVEL) {
         *level = CM_AUTH_STORAGE_LEVEL_EL1;
         CM_LOG_I("Delete rdb level is ERROR_LEVEL, change to default level el1");
     }
 
+    /* The key is the secret that must not outlive the credential: keep
+     * the cleanup running even when the row cannot be deleted, the
+     * failure is only recorded here */
     ret = DeleteCertProperty((char *)uriBlob->data);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("Failed delete cert: %s rdbData", (char *)uriBlob->data);
-        return ret;
     }
     return CM_SUCCESS;
 }
@@ -529,9 +534,10 @@ static int32_t CmRemoveSpecifiedAppCert(const struct CmContext *context, const u
         }
 
         for (uint32_t i = 0; i < fileCount; i++) {
+            /* The file only holds public certificate data: its removal
+             * failure must not skip the row and key cleanup below */
             if (CertManagerFileRemove(NULL, (char *)fileNames[i].data) != CM_SUCCESS) {
                 CM_LOG_E("App cert %u remove failed", i);
-                continue;
             }
 
             uriBlob.size = sizeof(uriBuf);

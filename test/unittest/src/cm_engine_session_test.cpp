@@ -105,6 +105,19 @@ bool SessionExists(const struct CmSessionNodeInfo *info, const struct CmBlob *ha
     CmReleaseSession(handle, true);
     return true;
 }
+
+/* probe for a session owned by an in flight operation: a busy claim reports
+   NOT_EXIST with busy set, an absent session keeps busy cleared; an idle
+   session would claim successfully and the probe undoes that claim */
+bool SessionOwnedByInFlightOp(const struct CmSessionNodeInfo *info, const struct CmBlob *handle)
+{
+    bool busy = false;
+    if (CmClaimSession(info, handle, &busy) == CM_SUCCESS) {
+        CmReleaseSession(handle, true); /* idle after all: undo the probe claim */
+        return false;
+    }
+    return busy;
+}
 } // namespace
 
 class CmEngineSessionTest : public testing::Test {
@@ -291,6 +304,80 @@ HWTEST_F(CmEngineSessionTest, CmEngineSessionEvictOldestAbortable_001, TestSize.
 }
 
 /**
+ * @tc.name: CmEngineSessionEvictSkipsClaimed_001
+ * @tc.desc: eviction must not abort a claimed session, it takes the next oldest.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineSessionTest, CmEngineSessionEvictSkipsClaimed_001, TestSize.Level0)
+{
+    ASSERT_TRUE(CopyUriTo(uriA_, sizeof(uriA_), "oh:t=ak;o=sesA;u=7788;a=778801"));
+    struct CmSessionNodeInfo info = BuildNodeInfo(TEST_SESSION_USER_A, TEST_SESSION_UID_A1,
+        uriA_, strlen(reinterpret_cast<char *>(uriA_)) + 1);
+
+    CreateSessions(0, TEST_SESSION_LIMIT - 1, &info, true);
+
+    /* claim the oldest session: an in flight HUKS operation owns it */
+    uint64_t claimedValue = HandleValue(0);
+    struct CmBlob claimed = MakeHandleBlob(&claimedValue);
+    bool busy = false;
+    ASSERT_EQ(CmClaimSession(&info, &claimed, &busy), CM_SUCCESS);
+    EXPECT_FALSE(busy);
+
+    /* the extra session evicts the oldest idle session, never the claimed one */
+    uint64_t extraValue = HandleValue(TEST_SESSION_LIMIT);
+    struct CmBlob extra = MakeHandleBlob(&extraValue);
+    ASSERT_EQ(CmCreateSession(&info, &extra, true), CM_SUCCESS);
+
+    uint64_t secondValue = HandleValue(1);
+    struct CmBlob second = MakeHandleBlob(&secondValue);
+    EXPECT_FALSE(SessionExists(&info, &second)); /* the oldest idle session was evicted */
+    EXPECT_TRUE(SessionExists(&info, &extra));
+    /* the claimed session survived with its claim intact */
+    EXPECT_TRUE(SessionOwnedByInFlightOp(&info, &claimed));
+
+    /* the in flight operation ends: the session is usable again */
+    CmReleaseSession(&claimed, true);
+    EXPECT_TRUE(SessionExists(&info, &claimed));
+}
+
+/**
+ * @tc.name: CmEngineSessionEvictAllClaimed_001
+ * @tc.desc: with every session claimed a new session is rejected with the limit error.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineSessionTest, CmEngineSessionEvictAllClaimed_001, TestSize.Level0)
+{
+    ASSERT_TRUE(CopyUriTo(uriA_, sizeof(uriA_), "oh:t=ak;o=sesA;u=7788;a=778801"));
+    struct CmSessionNodeInfo info = BuildNodeInfo(TEST_SESSION_USER_A, TEST_SESSION_UID_A1,
+        uriA_, strlen(reinterpret_cast<char *>(uriA_)) + 1);
+
+    CreateSessions(0, TEST_SESSION_LIMIT - 1, &info, true);
+
+    /* every session is claimed by an in flight operation */
+    for (uint32_t i = 0; i < TEST_SESSION_LIMIT; ++i) {
+        uint64_t value = HandleValue(i);
+        struct CmBlob handle = MakeHandleBlob(&value);
+        bool busy = false;
+        ASSERT_EQ(CmClaimSession(&info, &handle, &busy), CM_SUCCESS) << "index " << i;
+        EXPECT_FALSE(busy);
+    }
+
+    /* no idle victim to evict: the table is full of busy sessions */
+    uint64_t extraValue = HandleValue(TEST_SESSION_LIMIT);
+    struct CmBlob extra = MakeHandleBlob(&extraValue);
+    EXPECT_EQ(CmCreateSession(&info, &extra, true), CMR_ERROR_SESSION_REACHED_LIMIT);
+    EXPECT_FALSE(SessionExists(&info, &extra));
+
+    /* one in flight operation ends: its session becomes the eviction victim */
+    uint64_t releasedValue = HandleValue(0);
+    struct CmBlob released = MakeHandleBlob(&releasedValue);
+    CmReleaseSession(&released, true);
+    ASSERT_EQ(CmCreateSession(&info, &extra, true), CM_SUCCESS);
+    EXPECT_FALSE(SessionExists(&info, &released)); /* the released session was evicted */
+    EXPECT_TRUE(SessionExists(&info, &extra));
+}
+
+/**
  * @tc.name: CmEngineSessionDeleteByNodeInfo_001
  * @tc.desc: bulk deletion filters by user id, uid, uri and the full identity.
  * @tc.type: FUNC
@@ -356,4 +443,65 @@ HWTEST_F(CmEngineSessionTest, CmEngineSessionDeleteByNodeInfo_001, TestSize.Leve
     EXPECT_TRUE(SessionExists(&infoA, &handleA));
     CmDeleteSessionByNodeInfo(DELETE_SESSION_BY_ALL, &infoA);
     EXPECT_FALSE(SessionExists(&infoA, &handleA));
+}
+
+/**
+ * @tc.name: CmEngineSessionDeleteSkipsClaimed_001
+ * @tc.desc: bulk deletion defers a claimed session and deletes it once released.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineSessionTest, CmEngineSessionDeleteSkipsClaimed_001, TestSize.Level0)
+{
+    ASSERT_TRUE(CopyUriTo(uriA_, sizeof(uriA_), "oh:t=ak;o=sesA;u=7788;a=778801"));
+    struct CmSessionNodeInfo info = BuildNodeInfo(TEST_SESSION_USER_A, TEST_SESSION_UID_A1,
+        uriA_, strlen(reinterpret_cast<char *>(uriA_)) + 1);
+
+    const enum CmSessionDeleteType types[] = {
+        DELETE_SESSION_BY_USERID,
+        DELETE_SESSION_BY_UID,
+        DELETE_SESSION_BY_URI,
+        DELETE_SESSION_BY_ALL,
+    };
+
+    for (enum CmSessionDeleteType type : types) {
+        uint64_t value = HandleValue(0);
+        struct CmBlob handle = MakeHandleBlob(&value);
+        ASSERT_EQ(CmCreateSession(&info, &handle, true), CM_SUCCESS);
+
+        /* claim the session: an in flight HUKS operation owns it */
+        bool busy = false;
+        ASSERT_EQ(CmClaimSession(&info, &handle, &busy), CM_SUCCESS);
+        EXPECT_FALSE(busy);
+
+        /* every delete type defers the claimed node instead of freeing it */
+        CmDeleteSessionByNodeInfo(type, &info);
+        EXPECT_TRUE(SessionOwnedByInFlightOp(&info, &handle));
+
+        /* the in flight operation ends; the same deletion now takes effect */
+        CmReleaseSession(&handle, true);
+        EXPECT_TRUE(SessionExists(&info, &handle));
+        CmDeleteSessionByNodeInfo(type, &info);
+        EXPECT_FALSE(SessionExists(&info, &handle));
+    }
+
+    /* mixed case: an idle matching session goes, the claimed one waits */
+    ASSERT_TRUE(CopyUriTo(uriB_, sizeof(uriB_), "oh:t=ak;o=sesB;u=7788;a=778801"));
+    struct CmSessionNodeInfo peerInfo = BuildNodeInfo(TEST_SESSION_USER_A, TEST_SESSION_UID_A1,
+        uriB_, strlen(reinterpret_cast<char *>(uriB_)) + 1);
+    uint64_t valueA = HandleValue(0);
+    uint64_t valueB = HandleValue(1);
+    struct CmBlob handleA = MakeHandleBlob(&valueA);
+    struct CmBlob handleB = MakeHandleBlob(&valueB);
+    ASSERT_EQ(CmCreateSession(&info, &handleA, true), CM_SUCCESS);
+    ASSERT_EQ(CmCreateSession(&peerInfo, &handleB, true), CM_SUCCESS);
+
+    bool busy = false;
+    ASSERT_EQ(CmClaimSession(&info, &handleA, &busy), CM_SUCCESS);
+    CmDeleteSessionByNodeInfo(DELETE_SESSION_BY_UID, &info);
+    EXPECT_FALSE(SessionExists(&peerInfo, &handleB)); /* the idle match was deleted */
+    EXPECT_TRUE(SessionOwnedByInFlightOp(&info, &handleA)); /* the claimed match waits */
+
+    CmReleaseSession(&handleA, true);
+    CmDeleteSessionByNodeInfo(DELETE_SESSION_BY_UID, &info);
+    EXPECT_FALSE(SessionExists(&info, &handleA));
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2021-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -24,6 +24,7 @@
 #include "cert_manager_auth_mgr.h"
 #include "cert_manager_file_operator.h"
 #include "cert_manager_key_operation.h"
+#include "cert_manager_service.h"
 #include "cert_manager_session_mgr.h"
 #include "cert_manager_status.h"
 #include "cert_manager_storage.h"
@@ -60,14 +61,25 @@ static int32_t CmTraversalDirActionCredential(const char *filePath, const char *
 
     struct CmBlob keyUri = { strlen(fileName) + 1, (uint8_t *)fileName };
     enum CmAuthStorageLevel level;
+    /* the level only steers the key deletion below: an unreadable row
+     * must not skip the row and key cleanup, so fall back to the
+     * default level and keep going */
     ret = GetRdbAuthStorageLevel(&keyUri, &level);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("get storage level failed, ret: %d", ret);
-        return ret;
+        level = CM_AUTH_STORAGE_LEVEL_EL1;
     }
     if (level == ERROR_LEVEL) {
         level = CM_AUTH_STORAGE_LEVEL_EL1;
         CM_LOG_I("Traversal dir level is ERROR_LEVEL, change to default level el1");
+    }
+
+    /* the rdb row must not outlive its file: delete it together with the
+     * file, or a recycled user id inherits the stale row and its storage
+     * level on the next install; keep deleting the key on a row failure */
+    ret = DeleteCertProperty(fileName);
+    if (ret != CM_SUCCESS) { /* only record logs */
+        CM_LOG_E("delete app cert property failed, ret: %d", ret);
     }
 
     ret = CmKeyOpDeleteKey(&keyUri, level);
@@ -394,6 +406,10 @@ static int32_t CmTraversalBackupUserIdDir(const char *certConfigUserIdDirPath)
 
     DIR *dir = opendir(certConfigUserIdDirPath);
     if (dir == NULL) {
+        if (CmIsDirExist(certConfigUserIdDirPath) != CMR_OK) {
+            /* do nothing when dir is not exist */
+            return CM_SUCCESS;
+        }
         CM_LOG_E("opendir certConfigUserIdDirPath failed");
         return CM_FAILURE;
     }
@@ -432,41 +448,54 @@ static int32_t CmTraversalBackupUserIdDir(const char *certConfigUserIdDirPath)
 
 static int32_t CmTraversalBackupUserCert(uint32_t userId)
 {
-    int32_t ret = CM_SUCCESS;
+    /* The config side and the backup side are cleaned independently: a
+     * failure on one side must not skip the other, or an empty backup
+     * directory shell survives the user removal and nothing else ever
+     * removes it. The first failure is still reported. */
+    int32_t firstFail = CM_SUCCESS;
     char certConfigUserIdDirPath[CERT_MAX_PATH_LEN] = { 0 };
-    ret = CmGetCertConfUserIdDir(userId, certConfigUserIdDirPath, CERT_MAX_PATH_LEN);
+    int32_t ret = CmGetCertConfUserIdDir(userId, certConfigUserIdDirPath, CERT_MAX_PATH_LEN);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("Construct certConfigUserIdDirPath(userId: %u) failed", userId);
-        return CM_FAILURE;
+        firstFail = CM_FAILURE;
+    } else {
+        ret = CmTraversalBackupUserIdDir(certConfigUserIdDirPath);
+        if (ret != CM_SUCCESS) {
+            CM_LOG_E("CmTraversalBackupUserIdDir failed, ret = %d", ret);
+            firstFail = ret;
+        }
+
+        /* Delete {configRootDir}/{userid} directory, a missing directory
+         * counts as already clean */
+        ret = CmDirRemove(certConfigUserIdDirPath);
+        if (ret != CM_SUCCESS && ret != CMR_ERROR_NOT_EXIST) {
+            CM_LOG_E("Remove user certConfigUserIdDirPath fail, ret = %d", ret);
+            if (firstFail == CM_SUCCESS) {
+                firstFail = CMR_ERROR_REMOVE_FILE_FAIL;
+            }
+        }
     }
 
-    ret = CmTraversalBackupUserIdDir(certConfigUserIdDirPath);
-    if (ret != CM_SUCCESS) {
-        CM_LOG_E("CmTraversalBackupUserIdDir failed, ret = %d", ret);
-        return CM_FAILURE;
-    }
-
-    /* Delete {configRootDir}/{userid} directory */
-    ret = CmDirRemove(certConfigUserIdDirPath);
-    if (ret != CM_SUCCESS) {
-        CM_LOG_E("Remove user certConfigUserIdDirPath fail, ret = %d", ret);
-        return CMR_ERROR_REMOVE_FILE_FAIL;
-    }
-
-    /* Delete {backupRootDir}/{userid} directory */
+    /* Delete {backupRootDir}/{userid} directory, a missing directory
+     * counts as already clean */
     char certBackupUserIdDirPath[CERT_MAX_PATH_LEN] = { 0 };
     ret = CmGetCertBackupDir(userId, certBackupUserIdDirPath, CERT_MAX_PATH_LEN);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("Construct certBackupUserIdDirPath failed");
-        return CM_FAILURE;
-    }
-    ret = CmDirRemove(certBackupUserIdDirPath);
-    if (ret != CM_SUCCESS) {
-        CM_LOG_E("Remove user certBackupUserIdDirPath fail, ret = %d", ret);
-        return CMR_ERROR_REMOVE_FILE_FAIL;
+        if (firstFail == CM_SUCCESS) {
+            firstFail = CM_FAILURE;
+        }
+    } else {
+        ret = CmDirRemove(certBackupUserIdDirPath);
+        if (ret != CM_SUCCESS && ret != CMR_ERROR_NOT_EXIST) {
+            CM_LOG_E("Remove user certBackupUserIdDirPath fail, ret = %d", ret);
+            if (firstFail == CM_SUCCESS) {
+                firstFail = CMR_ERROR_REMOVE_FILE_FAIL;
+            }
+        }
     }
 
-    return CM_SUCCESS;
+    return firstFail;
 }
 
 static void RemoveSessionInfo(const struct CmContext *context)
@@ -490,6 +519,12 @@ int32_t CmDeleteProcessInfo(const struct CmContext *context)
 
     int32_t ret = CM_SUCCESS;
     if (context->uid == INVALID_VALUE) { // user delete event
+        /* Hold the user-cert transaction lock while destroying user-ca
+         * files, rdb rows and backup/config: an install running on an ipc
+         * worker must not interleave, or it re-creates parts of the state
+         * (rdb row, backup config) for a cert file just removed, and the
+         * orphan row is never visited by a dir traversal again. */
+        CmAcquireUserCertStoreLock();
         /* Delete user ca */
         ret = CmTraversalDir(context, USER_CA_STORE, CM_USER_TRUSTED_STORE);
         if (ret != CM_SUCCESS) {
@@ -501,8 +536,15 @@ int32_t CmDeleteProcessInfo(const struct CmContext *context)
         if (ret != CM_SUCCESS) {
             CM_LOG_E("Delete user ca backup and config file failed");
         }
+        CmReleaseUserCertStoreLock();
     }
 
+    /* Hold the app-credential transaction lock while destroying credential
+     * files, rdb rows and huks keys: an install running on an ipc worker
+     * must not interleave, or it re-creates parts of the state (cert file,
+     * rdb row, huks key) for a credential just removed, and the orphan
+     * row is never visited by a dir traversal again. */
+    CmAcquireAppCertStoreLock();
     /* Delete private credentail */
     ret = CmTraversalDir(context, PRI_CREDNTIAL_STORE, CM_PRI_CREDENTIAL_STORE);
     if (ret != CM_SUCCESS) {
@@ -520,6 +562,7 @@ int32_t CmDeleteProcessInfo(const struct CmContext *context)
     if (ret != CM_SUCCESS) {
         CM_LOG_E("CmDeleteSystemCredential failed");
     }
+    CmReleaseAppCertStoreLock();
 
     return ret;
 }

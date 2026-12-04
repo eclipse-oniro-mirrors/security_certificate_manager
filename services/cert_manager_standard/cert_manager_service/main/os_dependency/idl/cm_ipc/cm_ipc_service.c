@@ -351,9 +351,9 @@ void CmIpcServiceUninstallAppCert(const struct CmBlob *paramSetBlob, struct CmBl
             break;
         }
 
-        ret = CmRemoveAppCert(&cmContext, &keyUri, store);
+        ret = CmServiceRemoveAppCert(&cmContext, &keyUri, store);
         if (ret != CM_SUCCESS) {
-            CM_LOG_E("CmRemoveAppCert fail");
+            CM_LOG_E("CmServiceRemoveAppCert fail, ret = %d", ret);
         }
     } while (0);
 
@@ -380,9 +380,9 @@ void CmIpcServiceUninstallAllAppCert(const struct CmBlob *paramSetBlob, struct C
             break;
         }
 
-        ret = CmRemoveAllAppCert(&cmContext);
+        ret = CmServiceRemoveAllAppCert(&cmContext);
         if (ret != CM_SUCCESS) {
-            CM_LOG_E("CmRemoveAllAppCert fail");
+            CM_LOG_E("CmServiceRemoveAllAppCert fail, ret = %d", ret);
             break;
         }
     } while (0);

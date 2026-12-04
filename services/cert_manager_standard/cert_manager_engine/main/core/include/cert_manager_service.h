@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -50,6 +50,11 @@ struct UpdateUserCertProperty {
 int32_t CmServicInstallAppCert(
     struct CmContext *context, const struct CmAppCertParam *certParam, struct CmBlob *keyUri);
 
+int32_t CmServiceRemoveAppCert(const struct CmContext *context, const struct CmBlob *keyUri,
+    uint32_t store);
+
+int32_t CmServiceRemoveAllAppCert(const struct CmContext *context);
+
 int32_t CmServiceGetAppCert(const struct CmContext *context, uint32_t store,
     struct CmBlob *keyUri, struct CmBlob *certBlob);
 
@@ -88,10 +93,53 @@ int32_t CmInstallUserCert(const struct CmContext *context, const struct CmBlob *
 int32_t CmInstallMultiUserCert(const struct CmContext *context, const struct CmBlob *userCert,
     const struct CmBlob *certAlias, const uint32_t status, struct CmBlob *certUri);
 
+/*
+ * Acquire/release the lock that serializes multi-step user-cert state
+ * transitions: the install transaction of CmInstallUserCert (duplicate
+ * check -> file write -> rdb row -> backup/config), the uninstall
+ * transactions of CmUninstallUserCert/CmUninstallAllUserCert (rdb row ->
+ * cert file -> backup/config), the batched install of
+ * CmInstallMultiUserCert (count decision -> per cert installs), the
+ * backup status transition of CmSetStatusBackupCert (read cert ->
+ * write backup/config, or remove backup/config) and the user-ca bulk
+ * destruction run by the
+ * user removed event handler in CmDeleteProcessInfo. Without it
+ * concurrent callers interleave in-flight transactions and tear the
+ * state: the cert file is removed while its rdb row is still written
+ * afterwards, leaving orphan rows that no later dir traversal visits
+ * again. Leaf lock discipline: hold no other cm engine lock (g_lock,
+ * g_authMgrLock) when taking it.
+ */
+void CmAcquireUserCertStoreLock(void);
+void CmReleaseUserCertStoreLock(void);
+
+/*
+ * Acquire/release the lock that serializes multi-step app-credential
+ * state transitions: the install transaction behind CmServicInstallAppCert
+ * (huks import -> cert file -> rdb row), the uninstall transactions behind
+ * CmServiceRemoveAppCert/CmServiceRemoveAllAppCert (auth list -> huks key
+ * -> cert file -> rdb row) and the credential destruction of the
+ * user removed / package removed branches of CmDeleteProcessInfo. Without
+ * it an event subscriber thread interleaves an in-flight install and
+ * leaves orphan rdb rows for a removed user, or an install lands
+ * mid-destruction and re-creates a credential file and huks key the event
+ * just deleted. The guarded regions call huks and may take g_authMgrLock
+ * (one-way nesting); never take this lock while holding the user-cert
+ * store lock and vice versa.
+ */
+void CmAcquireAppCertStoreLock(void);
+void CmReleaseAppCertStoreLock(void);
+
 int32_t CmUninstallUserCert(const struct CmContext *context, const struct CmBlob *certUri);
 
 int32_t CmUninstallAllUserCert(const struct CmContext *context);
 
+/*
+ * Enables or disables the backup of a user certificate: under ENABLED it
+ * reads the certificate and writes the backup and config files, under
+ * DISABLED it removes them. The transition takes the user-cert store lock
+ * internally, callers must not hold it (or any other cm engine lock).
+ */
 int32_t CmSetStatusBackupCert(
     const struct CmContext *context, const struct CmBlob *certUri, uint32_t store, uint32_t status);
 

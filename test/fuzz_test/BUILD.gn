@@ -20,6 +20,7 @@ group("fuzztest") {
     deps = [
       "./cmabort_fuzzer:fuzztest",
       "./cmcallinggetappcertlist_fuzzer:fuzztest",
+      "./cmdeleteprocessInfo_fuzzer:fuzztest",
       "./cmfinish_fuzzer:fuzztest",
       "./cmgetappcert_fuzzer:fuzztest",
       "./cmgetappcertlist_fuzzer:fuzztest",
