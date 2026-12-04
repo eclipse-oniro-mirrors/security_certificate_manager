@@ -111,16 +111,7 @@
           "//base/security/certificate_manager/test:multi_thread_test",
           "//base/security/certificate_manager/test:permission_test",
           "//base/security/certificate_manager/test/fuzz_test:fuzztest",
-          "//base/security/certificate_manager/test/fuzztest/cmcheckpermission_fuzzer:fuzztest",
-          "//base/security/certificate_manager/test/fuzztest/cmfreecredential_fuzzer:fuzztest",
-          "//base/security/certificate_manager/test/fuzztest/cmfreeukeycertificate_fuzzer:fuzztest",
-          "//base/security/certificate_manager/test/fuzztest/cmgetcertstorepath_fuzzer:fuzztest",
-          "//base/security/certificate_manager/test/fuzztest/cmgetukeycert_fuzzer:fuzztest",
-          "//base/security/certificate_manager/test/fuzztest/cmgetx509fingerprint_fuzzer:fuzztest",
-          "//base/security/certificate_manager/test/fuzztest/cmgetx509notafter_fuzzer:fuzztest",
-          "//base/security/certificate_manager/test/fuzztest/cmgetx509subjectnamelongformat_fuzzer:fuzztest",
-          "//base/security/certificate_manager/test/fuzztest/cminitcertcontext_fuzzer:fuzztest",
-          "//base/security/certificate_manager/test/fuzztest/cminstallusercacert_fuzzer:fuzztest"
+          "//base/security/certificate_manager/test/fuzztest:fuzztest"
         ]
       }
     }
