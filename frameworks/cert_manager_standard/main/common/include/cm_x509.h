@@ -33,6 +33,7 @@ extern "C" {
 #define NAME_ANS1TIME_LEN   12
 
 #define CM_SUBJECT_NAME_NULL "CN=,OU=,O="
+#define CM_ALIAS_NAME_NULL "[no name]"
 #define CM_COMMON_NAME "CN"
 #define CM_SURNAME   "SN"
 #define CM_COUNTRY_NAME "C"
@@ -80,6 +81,20 @@ int32_t GetX509FirstSubjectName(const X509 *x509cert, struct CmBlob *displayName
 int32_t GetX509SubjectNameLongFormat(const X509 *x509cert, char *outBuf, uint32_t outBufMaxSize);
 
 int32_t GetSubjectNameAndAlias(X509 *x509cert, const struct CmBlob *certAlias,
+    struct CmBlob *subjectName, struct CmBlob *displayName);
+
+/**
+ * @brief Derive subject name and alias for user CA certificate installation.
+ *
+ * When certAlias is empty the alias is derived from the certificate:
+ * subject CN, then OU, then O; when CN/OU/O are all empty (CM_SUBJECT_NAME_NULL)
+ * the first printable subjectAltName entry is used; when the SAN is empty too
+ * the alias is the fixed value CM_ALIAS_NAME_NULL ("[no name]").
+ * A non-empty certAlias always wins.
+ *
+ * subjectName->data must point to a buffer of at least MAX_LEN_SUBJECT_NAME bytes.
+ */
+int32_t GetSubjectNameAndUserCertAlias(X509 *x509cert, const struct CmBlob *certAlias,
     struct CmBlob *subjectName, struct CmBlob *displayName);
 
 int32_t GetX509IssueNameLongFormat(const X509 *x509cert, char* outBuf, uint32_t outBufMaxSize);

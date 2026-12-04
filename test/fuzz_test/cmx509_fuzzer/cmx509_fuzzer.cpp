@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -60,6 +60,7 @@ namespace OHOS {
         X509 *x509 = InitCertContext(g_certData01, sizeof(g_certData01));
         (void)GetX509SerialNumber(x509, outBuf, outBufMaxSize);
         (void)GetSubjectNameAndAlias(x509, &CertAlias, &subjectName, &displayName);
+        (void)GetSubjectNameAndUserCertAlias(x509, &CertAlias, &subjectName, &displayName);
         (void)GetX509SubjectNameLongFormat(x509, outBuf, outBufMaxSize);
         (void)GetX509IssueNameLongFormat(x509, outBuf, outBufMaxSize);
         (void)GetX509NotBefore(x509, outBuf, outBufMaxSize);

@@ -811,7 +811,8 @@ static int32_t GetUserCertNameAndPath(const struct CmContext *context, const str
             break;
         }
 
-        ret = GetSubjectNameAndAlias(userCertX509, certAlias, certName->subjectName, certName->displayName);
+        ret = GetSubjectNameAndUserCertAlias(userCertX509, certAlias, certName->subjectName,
+            certName->displayName);
         FreeCertContext(userCertX509);
         if (ret != CM_SUCCESS) {
             CM_LOG_E("Failed to get alias from subject name");
