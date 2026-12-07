@@ -264,11 +264,11 @@ HWTEST_F(CmImportUkeyCertTest, CmImportUkeyCertNDKAbnormalTest002, TestSize.Leve
 
     int32_t ret = OH_CertManager_ImportUkeyCert(nullptr,
         reinterpret_cast<OH_CM_Blob*>(&cert), reinterpret_cast<OH_CM_UkeyInfo*>(&ukeyInfo));
-    EXPECT_EQ(ret, OH_CM_INNER_FAILURE) << "OH_CertManager_ImportUkeyCert test failed, retcode:" << ret;
+    EXPECT_EQ(ret, OH_CM_PARAMETER_VALIDATION_FAILED) << "OH_CertManager_ImportUkeyCert test failed, retcode:" << ret;
 
     ret = OH_CertManager_ImportUkeyCert(reinterpret_cast<OH_CM_Blob*>(&keyUri),
         nullptr, reinterpret_cast<OH_CM_UkeyInfo*>(&ukeyInfo));
-    EXPECT_EQ(ret, OH_CM_INNER_FAILURE) << "OH_CertManager_ImportUkeyCert test failed, retcode:" << ret;
+    EXPECT_EQ(ret, OH_CM_PARAMETER_VALIDATION_FAILED) << "OH_CertManager_ImportUkeyCert test failed, retcode:" << ret;
 
     ret = OH_CertManager_ImportUkeyCert(reinterpret_cast<OH_CM_Blob*>(&keyUri),
         reinterpret_cast<OH_CM_Blob*>(&cert), nullptr);

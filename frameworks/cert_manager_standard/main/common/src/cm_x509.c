@@ -383,7 +383,7 @@ static int32_t CopyGeneralNameString(const ASN1_STRING *asnStr, char *outBuf, ui
 {
     char *data = NULL;
     int32_t length = ASN1_STRING_to_UTF8((unsigned char **)&data, (ASN1_STRING *)asnStr);
-    if (length < 0) { /* malformed string data, e.g. an invalid BMPString */
+    if (length < 0 || data == NULL) { /* malformed string data, e.g. an invalid BMPString */
         return CMR_ERROR_INVALID_CERT_FORMAT;
     }
     /* the UTF-8 bytes may contain embedded NULs; the text ends at the first one */
@@ -493,6 +493,9 @@ static int32_t CopyGeneralNameRid(const ASN1_OBJECT *registeredID, char *outBuf,
  */
 static int32_t CopyGeneralNameText(const GENERAL_NAME *genName, char *outBuf, uint32_t outBufMaxSize)
 {
+    if (genName == NULL) {
+        return CMR_ERROR_INVALID_CERT_FORMAT;
+    }
     switch (genName->type) {
         case GEN_OTHERNAME:
             return CopyGeneralNameOtherName(genName->d.otherName, outBuf, outBufMaxSize);
