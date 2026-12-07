@@ -82,6 +82,13 @@ namespace {
 
     void CopyStringToBuffer(char *dst, uint32_t dstSize, const char *src)
     {
+        if (dst == nullptr || dstSize == 0) {
+            return;
+        }
+        if (src == nullptr) {
+            dst[0] = '\0';
+            return;
+        }
         size_t len = strlen(src);
         if (len >= dstSize) {
             len = dstSize - 1;
@@ -226,7 +233,20 @@ namespace {
         }
         return count;
     }
-
+ 
+    /* create the config RDB only once per process. Each CmRdbDataManager
+     * creation opens a new store whose GetRdbStore() detaches a 60s
+     * DelayCloseRdbStore thread; recreating it on every fuzz input exhausts the
+     * kernel thread limit (thread_fork_add_thread E_HM_AGAIN, nr_threads=5004)
+     * and kills the process, which the DTFuzz runner reports as UNAVAILABLE */
+    void EnsureConfigRdb()
+    {
+        static bool created = false;
+        if (!created && CreateCertManagerConfigRdb() == CM_SUCCESS) {
+            created = true;
+        }
+    }
+ 
     /* stage 1: caller without the mocked permissions hits the denial branches */
     void RunUnmockedConfigChecks(const struct CertManagerConfig *config, const struct CmBlob *keysPtr)
     {
@@ -245,7 +265,7 @@ namespace {
         (void)CmServiceGetCertManagerConfigCheck(keysPtr);
         (void)CmServiceGetCertManagerConfigCheckKeys(keysPtr);
 
-        (void)CreateCertManagerConfigRdb();
+        EnsureConfigRdb();
         (void)CmServiceSetCertManagerConfig(config); /* InsertOrUpdateConfig deep path */
 
         struct CertManagerConfig outConfig = { 0, nullptr };
@@ -263,7 +283,7 @@ namespace {
     /* keep the config table from growing across long fuzz runs */
     void CleanupConfigItems(const struct CmConfigItem *items, uint32_t count)
     {
-        (void)CreateCertManagerConfigRdb();
+        EnsureConfigRdb();
         for (uint32_t i = 0; i < count && i < MAX_COUNT_CONFIG_ITEM; i++) {
             if (items[i].key[0] != '\0') {
                 (void)DeleteConfigByKey(items[i].key);
