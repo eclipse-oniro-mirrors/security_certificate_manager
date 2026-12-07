@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -580,7 +580,7 @@ HWTEST_F(CmGetUkeyCertTest, CmGetUkeyCertListNDKAbnormalTest002, TestSize.Level0
         "OH_CertManager_GetUkeyCertificateList test failed, retcode:" << ret;
 
     ret = OH_CertManager_GetUkeyCertificateList(nullptr, &ukeyInfo, &certificateList);
-    EXPECT_EQ(ret, OH_CM_INNER_FAILURE) <<
+    EXPECT_EQ(ret, OH_CM_PARAMETER_VALIDATION_FAILED) <<
         "OH_CertManager_GetUkeyCertificateList test failed, retcode:" << ret;
 }
 

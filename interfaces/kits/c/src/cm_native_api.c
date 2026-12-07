@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -146,6 +146,10 @@ void OH_CertManager_FreeCredential(OH_CM_Credential *certificate)
 int32_t OH_CertManager_GetUkeyCertificateList(const OH_CM_Blob *ukeyProvider,
     const OH_CM_UkeyInfo *ukeyInfo, OH_CM_CredentialDetailList *certificateList)
 {
+    if (ukeyProvider == NULL) {
+        CM_LOG_E("ukeyProvider is NULL");
+        return OH_CM_PARAMETER_VALIDATION_FAILED;
+    }
     if (ukeyInfo == NULL) {
         CM_LOG_E("ukeyInfo is NULL");
         return OH_CM_PARAMETER_VALIDATION_FAILED;
@@ -166,6 +170,10 @@ int32_t OH_CertManager_GetUkeyCertificateList(const OH_CM_Blob *ukeyProvider,
 int32_t OH_CertManager_ImportUkeyCert(const OH_CM_Blob *keyUri, const OH_CM_Blob *cert,
     const OH_CM_UkeyInfo *ukeyInfo)
 {
+    if (keyUri == NULL || cert == NULL) {
+        CM_LOG_E("keyUri or cert is NULL");
+        return OH_CM_PARAMETER_VALIDATION_FAILED;
+    }
     if (ukeyInfo == NULL) {
         CM_LOG_E("ukeyInfo is NULL");
         return OH_CM_PARAMETER_VALIDATION_FAILED;
