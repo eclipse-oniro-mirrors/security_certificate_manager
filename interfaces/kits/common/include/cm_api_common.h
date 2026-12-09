@@ -52,11 +52,13 @@ CM_HIDDEN_INLINE const std::string INVALID_PARAMS_MSG = "the input parameters is
 CM_HIDDEN_INLINE const std::string GENERIC_MSG = "there is an internal error";
 CM_HIDDEN_INLINE const std::string NO_FOUND_MSG = "the certificate do not exist";
 CM_HIDDEN_INLINE const std::string INCORRECT_FORMAT_MSG = "the input cert data is invalid";
-CM_HIDDEN_INLINE const std::string MAX_CERT_COUNT_REACHED_MSG = "the count of certificates or credentials reach the max";
+CM_HIDDEN_INLINE const std::string MAX_CERT_COUNT_REACHED_MSG =
+    "the count of certificates or credentials reach the max";
 CM_HIDDEN_INLINE const std::string NO_AUTHORIZATION_MSG = "the application is not authorized by user";
 CM_HIDDEN_INLINE const std::string DEVICE_ENTER_ADVSECMODE_MSG = "the device enters advanced security mode";
 CM_HIDDEN_INLINE const std::string PASSWORD_IS_ERROR_MSG = "the input password is error";
-CM_HIDDEN_INLINE const std::string STORE_PATH_NOT_SUPPORTED_MSG = "the device does not support specified certificate store path";
+CM_HIDDEN_INLINE const std::string STORE_PATH_NOT_SUPPORTED_MSG =
+    "the device does not support specified certificate store path";
 CM_HIDDEN_INLINE const std::string ACCESS_UKEY_SERVICE_FAILED_MSG = "the access USB key service failed";
 CM_HIDDEN_INLINE const std::string CAPABILITY_NOT_SUPPORTED_MSG = "capability not support";
 CM_HIDDEN_INLINE const std::string HUKS_ABNORMAL_MSG = "huks encountered an exception";

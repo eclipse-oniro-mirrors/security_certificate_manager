@@ -68,7 +68,8 @@ CM_HIDDEN_INLINE const std::string MAX_QUANTITY_REACHED_MSG = "the number of cer
     "reaches the maxinum allowed.";
 CM_HIDDEN_INLINE const std::string SA_INTERNAL_ERROR_MSG = "sa internal error.";
 CM_HIDDEN_INLINE const std::string NOT_EXIST_MSG = "the certificate dose not exist.";
-CM_HIDDEN_INLINE const std::string NOT_ENTERPRISE_DEVICE_MSG = "The operation does not comply with the device security policy,"
+CM_HIDDEN_INLINE const std::string NOT_ENTERPRISE_DEVICE_MSG =
+    "The operation does not comply with the device security policy,"
     "such as the device does not allow users to manage the ca certificate of the global user.";
 CM_HIDDEN_INLINE const std::string CAPABILITY_NOT_SUPPORTED_MSG = "the capability not supported.";
 CM_HIDDEN_INLINE const std::string NO_AVAILABLE_CERTIFICATE_MSG = "no available certificate for authorization.";
