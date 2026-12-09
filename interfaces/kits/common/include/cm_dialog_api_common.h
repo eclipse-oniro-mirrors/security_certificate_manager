@@ -22,6 +22,14 @@
 #include "iservice_registry.h"
 #include "system_ability_definition.h"
 
+/* ROM optimization: header constants below use hidden visibility + inline
+ * (C++17) so each shared object keeps a single deduplicated copy without
+ * exporting mangled symbol names into .dynsym/.dynstr (which would grow
+ * the dynamic symbol tables of every embedding module). */
+#ifndef CM_HIDDEN_INLINE
+#define CM_HIDDEN_INLINE __attribute__((visibility("hidden"))) inline
+#endif
+
 namespace OHOS::Security::CertManager::Dialog {
 using namespace OHOS::AbilityRuntime;
 
@@ -42,71 +50,71 @@ enum ErrorCode {
     DIALOG_ERROR_UKEY_AUTH_REPORT_TIMEOUT = 29700009,
     DIALOG_ERROR_UKEY_DIALOG_IN_PROGRESS = 29700010,
 };
-static const std::string DIALOG_NO_PERMISSION_MSG = "the caller has no permission";
-static const std::string DIALOG_INVALID_PARAMS_MSG = "the input parameters is invalid";
-static const std::string DIALOG_GENERIC_MSG = "There is an internal error. Possible causes: "
+CM_HIDDEN_INLINE const std::string DIALOG_NO_PERMISSION_MSG = "the caller has no permission";
+CM_HIDDEN_INLINE const std::string DIALOG_INVALID_PARAMS_MSG = "the input parameters is invalid";
+CM_HIDDEN_INLINE const std::string DIALOG_GENERIC_MSG = "There is an internal error. Possible causes: "
     "1.IPC communication failed. 2.Memory operation error.";
-static const std::string DIALOG_OPERATION_CANCELS_MSG = "the user cancels the installation operation";
-static const std::string DIALOG_INSTALL_FAILED_MSG = "the user install certificate failed"
+CM_HIDDEN_INLINE const std::string DIALOG_OPERATION_CANCELS_MSG = "the user cancels the installation operation";
+CM_HIDDEN_INLINE const std::string DIALOG_INSTALL_FAILED_MSG = "the user install certificate failed"
     " in the certificate manager dialog";
-static const std::string DIALOG_NOT_SUPPORTED_MSG = "the API is not supported on this device";
+CM_HIDDEN_INLINE const std::string DIALOG_NOT_SUPPORTED_MSG = "the API is not supported on this device";
 
-static const std::string DIALOG_OPERATION_FAILED_MSG = "the user operation failed "
+CM_HIDDEN_INLINE const std::string DIALOG_OPERATION_FAILED_MSG = "the user operation failed "
     "in the certification manager dialog: ";
-static const std::string PARSE_CERT_FAILED_MSG = "parse the certificate failed.";
-static const std::string ADVANCED_SECURITY_MSG = "the device enters advanced security mode.";
-static const std::string INCORRECT_FORMAT_MSG = "the certificate is in an invalid format.";
-static const std::string MAX_QUANTITY_REACHED_MSG = "the number of certificates or credentials "
+CM_HIDDEN_INLINE const std::string PARSE_CERT_FAILED_MSG = "parse the certificate failed.";
+CM_HIDDEN_INLINE const std::string ADVANCED_SECURITY_MSG = "the device enters advanced security mode.";
+CM_HIDDEN_INLINE const std::string INCORRECT_FORMAT_MSG = "the certificate is in an invalid format.";
+CM_HIDDEN_INLINE const std::string MAX_QUANTITY_REACHED_MSG = "the number of certificates or credentials "
     "reaches the maxinum allowed.";
-static const std::string SA_INTERNAL_ERROR_MSG = "sa internal error.";
-static const std::string NOT_EXIST_MSG = "the certificate dose not exist.";
-static const std::string NOT_ENTERPRISE_DEVICE_MSG = "The operation does not comply with the device security policy,"
+CM_HIDDEN_INLINE const std::string SA_INTERNAL_ERROR_MSG = "sa internal error.";
+CM_HIDDEN_INLINE const std::string NOT_EXIST_MSG = "the certificate dose not exist.";
+CM_HIDDEN_INLINE const std::string NOT_ENTERPRISE_DEVICE_MSG = "The operation does not comply with the device security policy,"
     "such as the device does not allow users to manage the ca certificate of the global user.";
-static const std::string CAPABILITY_NOT_SUPPORTED_MSG = "the capability not supported.";
-static const std::string NO_AVAILABLE_CERTIFICATE_MSG = "no available certificate for authorization.";
-static const std::string KEYSTORE_PWD_INCORRECT_MSG = "the keystore file password is incorrect.";
-static const std::string START_UIABILITY_FAILED_MSG = "start uiAbility failed.";
-static const std::string UKEY_AUTH_REPORT_TIMEOUT_MSG =
+CM_HIDDEN_INLINE const std::string CAPABILITY_NOT_SUPPORTED_MSG = "the capability not supported.";
+CM_HIDDEN_INLINE const std::string NO_AVAILABLE_CERTIFICATE_MSG = "no available certificate for authorization.";
+CM_HIDDEN_INLINE const std::string KEYSTORE_PWD_INCORRECT_MSG = "the keystore file password is incorrect.";
+CM_HIDDEN_INLINE const std::string START_UIABILITY_FAILED_MSG = "start uiAbility failed.";
+CM_HIDDEN_INLINE const std::string UKEY_AUTH_REPORT_TIMEOUT_MSG =
     "the ukey driver did not report the auth result within the timeout.";
-static const std::string UKEY_DIALOG_IN_PROGRESS_MSG =
+CM_HIDDEN_INLINE const std::string UKEY_DIALOG_IN_PROGRESS_MSG =
     "another ukey pin auth dialog is already in progress.";
 /* Refined messages (spec v4 D22/D25: -1019 -> 29700003, -1020 -> 29700005) */
-static const std::string UKEY_NOT_REGISTERED_MSG =
+CM_HIDDEN_INLINE const std::string UKEY_NOT_REGISTERED_MSG =
     "the authentication operation failed: "
     "no ukey driver pin dialog is registered for the key uri.";
-static const std::string UKEY_UIABILITY_NOT_SUPPORTED_MSG =
+CM_HIDDEN_INLINE const std::string UKEY_UIABILITY_NOT_SUPPORTED_MSG =
     "the authentication operation failed: "
     "the ukey driver's pin dialog ability is of UIAbility type, which is not supported.";
-static const std::string UKEY_NOT_PC_DEVICE_MSG =
+CM_HIDDEN_INLINE const std::string UKEY_NOT_PC_DEVICE_MSG =
     "the operation does not comply with the device security policy: "
     "the ukey uiextension pin dialog requires a pc device or pc mode.";
 
-static const std::string CERT_MGR_DIALOG_SYSCAP = "SystemCapability.Security.CertificateManagerDialog";
-static const std::string CONST_NAME_DEVICETYPE = "const.product.devicetype";
-static const std::string CONST_NAME_ENABLE_CA_DIALOG = "const.certManager.enableOpenCACertDialog";
-static const std::string DEVICETYPE_PC = "2in1";
+CM_HIDDEN_INLINE const std::string CERT_MGR_DIALOG_SYSCAP = "SystemCapability.Security.CertificateManagerDialog";
+CM_HIDDEN_INLINE const std::string CONST_NAME_DEVICETYPE = "const.product.devicetype";
+CM_HIDDEN_INLINE const std::string CONST_NAME_ENABLE_CA_DIALOG = "const.certManager.enableOpenCACertDialog";
+CM_HIDDEN_INLINE const std::string DEVICETYPE_PC = "2in1";
 
-static const std::string CERT_MANAGER_BUNDLENAME = "com.ohos.certmanager";
-static const std::string CERT_MANAGER_ABILITYNAME = "CertPickerUIExtAbility";
-static const std::string CERT_MANAGER_CALLER_UID = "appUid";
-static const std::string PARAM_UI_EXTENSION_TYPE = "ability.want.params.uiExtensionType";
-static const std::string SYS_COMMON_UI = "sys/commonUI";
-static const std::string CERT_MANAGER_PAGE_TYPE = "pageType";
-static const std::string CERT_MANAGER_CERT_KEY_URI = "keyUri";
-static const std::string CERT_MANAGER_CERTSCOPE_TYPE = "certScope";
-static const std::string CERT_MANAGER_CERTIFICATE_DATA = "cert";
-static const std::string CERT_MANAGER_KEYSTORE_PWD = "keystorePwd";
-static const std::string CERT_MANAGER_CALLER_BUNDLENAME = "bundleName";
-static const std::string CERT_MANAGER_CERT_URI = "certUri";
-static const std::string CERT_MANAGER_OPERATION_TYPE = "operationType";
-static const std::string CERT_MANAGER_SHOW_INSTALL_BUTTON = "showInstallButton";
-static const std::string CERT_MANAGER_CERT_TYPE = "certType";
-static const std::string CERT_MANAGER_CERT_TYPES = "certTypes";
-static const std::string CERT_MANAGER_CERT_PURPOSE = "certPurpose";
-static const std::string CERT_MANAGER_KEY_ALG_IDS = "keyAlgIDs";
-static const std::string CERT_MANAGER_ISSUERS = "issuers";
-static const std::string CERT_MANAGER_SERVER_URL = "uri";
-static const std::string ACTION_UKEY_PIN_AUTH = "UkeyPINAuth";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_BUNDLENAME = "com.ohos.certmanager";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_ABILITYNAME = "CertPickerUIExtAbility";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_CALLER_UID = "appUid";
+CM_HIDDEN_INLINE const std::string PARAM_UI_EXTENSION_TYPE = "ability.want.params.uiExtensionType";
+CM_HIDDEN_INLINE const std::string SYS_COMMON_UI = "sys/commonUI";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_PAGE_TYPE = "pageType";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_CERT_KEY_URI = "keyUri";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_CERTSCOPE_TYPE = "certScope";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_CERTIFICATE_DATA = "cert";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_KEYSTORE_PWD = "keystorePwd";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_CALLER_BUNDLENAME = "bundleName";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_CERT_URI = "certUri";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_OPERATION_TYPE = "operationType";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_SHOW_INSTALL_BUTTON = "showInstallButton";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_CERT_TYPE = "certType";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_CERT_TYPES = "certTypes";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_CERT_PURPOSE = "certPurpose";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_KEY_ALG_IDS = "keyAlgIDs";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_ISSUERS = "issuers";
+CM_HIDDEN_INLINE const std::string CERT_MANAGER_SERVER_URL = "uri";
+CM_HIDDEN_INLINE const std::string ACTION_UKEY_PIN_AUTH = "UkeyPINAuth";
 
 constexpr int32_t PARAM0 = 0;
 constexpr int32_t PARAM1 = 1;
@@ -154,7 +162,7 @@ enum OperationType {
     DIALOG_OPERATION_AUTHORIZE_UKEY = 5,
 };
 
-static const std::unordered_map<int32_t, int32_t> DIALOG_CODE_TO_JS_CODE_MAP = {
+CM_HIDDEN_INLINE const std::unordered_map<int32_t, int32_t> DIALOG_CODE_TO_JS_CODE_MAP = {
     // no permission
     { CMR_DIALOG_ERROR_PERMISSION_DENIED, HAS_NO_PERMISSION },
     // internal error
@@ -195,7 +203,7 @@ static const std::unordered_map<int32_t, int32_t> DIALOG_CODE_TO_JS_CODE_MAP = {
     { DIALOG_ERROR_PARAMETER_VALIDATION_FAILED, DIALOG_ERROR_PARAMETER_VALIDATION_FAILED },
 };
 
-static const std::unordered_map<int32_t, std::string> DIALOG_CODE_TO_MSG_MAP = {
+CM_HIDDEN_INLINE const std::unordered_map<int32_t, std::string> DIALOG_CODE_TO_MSG_MAP = {
     { CMR_DIALOG_ERROR_PERMISSION_DENIED, DIALOG_NO_PERMISSION_MSG },
     { CMR_DIALOG_ERROR_INTERNAL, DIALOG_GENERIC_MSG },
     { CMR_DIALOG_ERROR_OPERATION_CANCELS, DIALOG_OPERATION_CANCELS_MSG },

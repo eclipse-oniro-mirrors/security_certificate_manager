@@ -92,7 +92,7 @@ ohos_static_library("libcert_manager_service_os_dependency_standard_static") {
     "ipc:ipc_core",
     "safwk:system_ability_fwk",
     "samgr:samgr_proxy",
-    "zlib:libz", # cloud/cm_cloud_zip.cpp (minizip unzip side)
+    "zlib:shared_libz", # cloud/cm_cloud_zip.cpp (minizip unzip side)
   ]
 
   if (support_jsapi) {

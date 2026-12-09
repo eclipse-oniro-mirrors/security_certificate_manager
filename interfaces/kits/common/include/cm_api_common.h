@@ -19,6 +19,12 @@
 #include <string>
 #include "cm_type.h"
 
+/* ROM optimization: hidden-visibility inline variables; defined locally to
+ * avoid pulling heavy includes into this lightweight header. */
+#ifndef CM_HIDDEN_INLINE
+#define CM_HIDDEN_INLINE __attribute__((visibility("hidden"))) inline
+#endif
+
 namespace OHOS::Security::CertManager {
 enum ErrorCode {
     SUCCESS = 0,
@@ -40,22 +46,22 @@ enum ErrorCode {
 
 constexpr int CM_MAX_DATA_LEN = 0x6400000; // The maximum length is 100M
 
-static const std::string NO_PERMISSION_MSG = "the caller has no permission";
-static const std::string NOT_SYSTEM_APP_MSG = "the caller is not a system application";
-static const std::string INVALID_PARAMS_MSG = "the input parameters is invalid";
-static const std::string GENERIC_MSG = "there is an internal error";
-static const std::string NO_FOUND_MSG = "the certificate do not exist";
-static const std::string INCORRECT_FORMAT_MSG = "the input cert data is invalid";
-static const std::string MAX_CERT_COUNT_REACHED_MSG = "the count of certificates or credentials reach the max";
-static const std::string NO_AUTHORIZATION_MSG = "the application is not authorized by user";
-static const std::string DEVICE_ENTER_ADVSECMODE_MSG = "the device enters advanced security mode";
-static const std::string PASSWORD_IS_ERROR_MSG = "the input password is error";
-static const std::string STORE_PATH_NOT_SUPPORTED_MSG = "the device does not support specified certificate store path";
-static const std::string ACCESS_UKEY_SERVICE_FAILED_MSG = "the access USB key service failed";
-static const std::string CAPABILITY_NOT_SUPPORTED_MSG = "capability not support";
-static const std::string HUKS_ABNORMAL_MSG = "huks encountered an exception";
+CM_HIDDEN_INLINE const std::string NO_PERMISSION_MSG = "the caller has no permission";
+CM_HIDDEN_INLINE const std::string NOT_SYSTEM_APP_MSG = "the caller is not a system application";
+CM_HIDDEN_INLINE const std::string INVALID_PARAMS_MSG = "the input parameters is invalid";
+CM_HIDDEN_INLINE const std::string GENERIC_MSG = "there is an internal error";
+CM_HIDDEN_INLINE const std::string NO_FOUND_MSG = "the certificate do not exist";
+CM_HIDDEN_INLINE const std::string INCORRECT_FORMAT_MSG = "the input cert data is invalid";
+CM_HIDDEN_INLINE const std::string MAX_CERT_COUNT_REACHED_MSG = "the count of certificates or credentials reach the max";
+CM_HIDDEN_INLINE const std::string NO_AUTHORIZATION_MSG = "the application is not authorized by user";
+CM_HIDDEN_INLINE const std::string DEVICE_ENTER_ADVSECMODE_MSG = "the device enters advanced security mode";
+CM_HIDDEN_INLINE const std::string PASSWORD_IS_ERROR_MSG = "the input password is error";
+CM_HIDDEN_INLINE const std::string STORE_PATH_NOT_SUPPORTED_MSG = "the device does not support specified certificate store path";
+CM_HIDDEN_INLINE const std::string ACCESS_UKEY_SERVICE_FAILED_MSG = "the access USB key service failed";
+CM_HIDDEN_INLINE const std::string CAPABILITY_NOT_SUPPORTED_MSG = "capability not support";
+CM_HIDDEN_INLINE const std::string HUKS_ABNORMAL_MSG = "huks encountered an exception";
 
-static const std::unordered_map<int32_t, int32_t> NATIVE_CODE_TO_JS_CODE_MAP = {
+CM_HIDDEN_INLINE const std::unordered_map<int32_t, int32_t> NATIVE_CODE_TO_JS_CODE_MAP = {
     // invalid params
     { CMR_ERROR_INVALID_ARGUMENT, PARAM_ERROR },
 
@@ -79,7 +85,7 @@ static const std::unordered_map<int32_t, int32_t> NATIVE_CODE_TO_JS_CODE_MAP = {
     { CMR_ERROR_HUKS_GENERAL_ERROR, INNER_FAILURE },
 };
 
-static const std::unordered_map<int32_t, std::string> NATIVE_CODE_TO_MSG_MAP = {
+CM_HIDDEN_INLINE const std::unordered_map<int32_t, std::string> NATIVE_CODE_TO_MSG_MAP = {
     { CMR_ERROR_PERMISSION_DENIED, NO_PERMISSION_MSG },
     { CMR_ERROR_NOT_SYSTEMP_APP, NOT_SYSTEM_APP_MSG },
     { CMR_ERROR_INVALID_ARGUMENT, INVALID_PARAMS_MSG },

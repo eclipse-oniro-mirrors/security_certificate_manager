@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -27,44 +27,48 @@
 #include "cm_metrics.h"
 #include "cm_type.h"
 
+#ifndef CM_HIDDEN_INLINE
+#define CM_HIDDEN_INLINE __attribute__((visibility("hidden"))) inline
+#endif
+
 namespace CMNapi {
-static const std::string CM_CERT_PROPERTY_URI = "uri";
-static const std::string CM_CERT_PROPERTY_TYPE = "type";
-static const std::string CM_CERT_PROPERTY_CREDENTIAL_ALIAS = "alias";
-static const std::string CM_CERT_PROPERTY_KEY_URI = "keyUri";
-static const std::string CM_CERT_PROPERTY_KEY_NUM = "keyNum";
-static const std::string CM_CERT_PROPERTY_CERT_NUM = "certNum";
-static const std::string CM_CERT_PROPERTY_CREDENTIAL_DATA = "credData";
-static const std::string CM_CERT_PROPERTY_CREDENTIAL_DATA_NEW = "credentialData";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_URI = "uri";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_TYPE = "type";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_CREDENTIAL_ALIAS = "alias";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_KEY_URI = "keyUri";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_KEY_NUM = "keyNum";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_CERT_NUM = "certNum";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_CREDENTIAL_DATA = "credData";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_CREDENTIAL_DATA_NEW = "credentialData";
 
-static const std::string CM_CERT_PROPERTY_CERTALIAS = "certAlias";
-static const std::string CM_CERT_PROPERTY_ISSUERNAME = "issuerName";
-static const std::string CM_CERT_PROPERTY_SUBJECTNAME = "subjectName";
-static const std::string CM_CERT_PROPERTY_SERIAL = "serial";
-static const std::string CM_CERT_PROPERTY_BEFORE = "notBefore";
-static const std::string CM_CERT_PROPERTY_AFTER = "notAfter";
-static const std::string CM_CERT_PROPERTY_FINGERSHA1 = "fingerprintSha1";
-static const std::string CM_CERT_PROPERTY_FINGERSHA256 = "fingerprintSha256";
-static const std::string CM_CERT_PROPERTY_CERT_DATA = "cert";
-static const std::string CM_CERT_PROPERTY_STATUS = "status";
-static const std::string CM_CERT_PROPERTY_STATE = "state";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_CERTALIAS = "certAlias";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_ISSUERNAME = "issuerName";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_SUBJECTNAME = "subjectName";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_SERIAL = "serial";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_BEFORE = "notBefore";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_AFTER = "notAfter";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_FINGERSHA1 = "fingerprintSha1";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_FINGERSHA256 = "fingerprintSha256";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_CERT_DATA = "cert";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_STATUS = "status";
+CM_HIDDEN_INLINE const std::string CM_CERT_PROPERTY_STATE = "state";
 
-static const std::string BUSINESS_ERROR_PROPERTY_CODE = "code";
-static const std::string BUSINESS_ERROR_PROPERTY_MESSAGE = "message";
+CM_HIDDEN_INLINE const std::string BUSINESS_ERROR_PROPERTY_CODE = "code";
+CM_HIDDEN_INLINE const std::string BUSINESS_ERROR_PROPERTY_MESSAGE = "message";
 
-static const std::string CM_RESULT_PRPPERTY_CERTLIST = "certList";
-static const std::string CM_RESULT_PRPPERTY_CERTINFO = "certInfo";
-static const std::string CM_RESULT_PRPPERTY_CREDENTIAL_LIST = "credentialList";
-static const std::string CM_RESULT_PRPPERTY_CREDENTIAL = "credential";
-static const std::string CM_RESULT_PROPERTY_CREDENTIAL_DETAIL_LIST = "credentialDetailList";
+CM_HIDDEN_INLINE const std::string CM_RESULT_PRPPERTY_CERTLIST = "certList";
+CM_HIDDEN_INLINE const std::string CM_RESULT_PRPPERTY_CERTINFO = "certInfo";
+CM_HIDDEN_INLINE const std::string CM_RESULT_PRPPERTY_CREDENTIAL_LIST = "credentialList";
+CM_HIDDEN_INLINE const std::string CM_RESULT_PRPPERTY_CREDENTIAL = "credential";
+CM_HIDDEN_INLINE const std::string CM_RESULT_PROPERTY_CREDENTIAL_DETAIL_LIST = "credentialDetailList";
 
-static const std::string CM_CERT_SCOPE_STR = "certScope";
-static const std::string CM_CERT_TYPE_STR = "certType";
-static const std::string CM_CERT_ALG_STR = "certAlg";
+CM_HIDDEN_INLINE const std::string CM_CERT_SCOPE_STR = "certScope";
+CM_HIDDEN_INLINE const std::string CM_CERT_TYPE_STR = "certType";
+CM_HIDDEN_INLINE const std::string CM_CERT_ALG_STR = "certAlg";
 
-static const std::string CM_CERT_PURPOSE = "certPurpose";
+CM_HIDDEN_INLINE const std::string CM_CERT_PURPOSE = "certPurpose";
 
-static const std::string GENERIC_MSG = "There is an internal error. Possible causes: "
+CM_HIDDEN_INLINE const std::string GENERIC_MSG = "There is an internal error. Possible causes: "
     "1.IPC communication failed. 2.Memory operation error.";
 
 static const int32_t RESULT_NUMBER = 2;
