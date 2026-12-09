@@ -64,7 +64,7 @@ ohos_static_library("libcm_ukey_auth_dialog_static") {
     "access_token:libaccesstoken_sdk",
     "bundle_framework:appexecfwk_base",
     "bundle_framework:appexecfwk_core",
-    "cJSON:cjson_static",
+    "cJSON:cjson", # shared libcjson.z.so already shipped in the image (platformsdk/chipset-sdk-sp)
     "c_utils:utils",
     "eventhandler:libeventhandler",
     "hilog:libhilog",

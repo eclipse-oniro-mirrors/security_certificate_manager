@@ -24,6 +24,12 @@ ohos_prebuilt_etc("cert_manager_service.rc") {
 ohos_shared_library("cert_manager_service") {
   branch_protector_ret = "pac_ret"
   stack_protector_ret = true
+  # Keep only the CFI cross-DSO entry exported: the SA loader (samgr
+  # ParseUtil::OpenSo) dlopens this library with RTLD_NOW and relies purely on
+  # .init_array registration (cm_sa.cpp MakeAndRegisterAbility), no dlsym
+  # contract, so every other symbol can stay local (see libbluetooth_server
+  # for the same pattern). This trims .dynsym/.dynstr/.hash tables.
+  version_script = "libcert_manager_service_version_script.txt"
   sanitize = {
     cfi = true
     cfi_cross_dso = true
