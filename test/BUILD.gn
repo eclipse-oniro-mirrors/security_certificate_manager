@@ -60,6 +60,7 @@ ohos_unittest("cm_sdk_test") {
     "unittest/src/cm_import_ukey_cert_test.cpp",
     "unittest/src/cm_init_test.cpp",
     "unittest/src/cm_is_authed_test.cpp",
+    "unittest/src/cm_open_ukey_auth_dialog_ndk_test.cpp",
     "unittest/src/cm_pfx_test.cpp",
     "unittest/src/cm_pri_app_cert_test.cpp",
     "unittest/src/cm_rdb_api_test.cpp",
@@ -97,6 +98,15 @@ ohos_unittest("cm_sdk_test") {
     # above; the client TU stays out of test binaries: CmHsdrFetchCloudZip
     # needs a live ability connection, which is covered on device
     "${cert_manager_root_dir}/services/cert_manager_standard/cert_manager_service/main/os_dependency/cloud/cm_hsdr_protocol.cpp",
+
+    # NDK dialog wrapper twin: the same source the production
+    # libohcert_manager.z.so is built from, compiled here with
+    # CM_TEST_API_ENABLE (the define reaches every source of this target
+    # through the thread-pool / dialog-manager twin libs' public configs) so
+    # the seam-driven cases in cm_open_ukey_auth_dialog_ndk_test.cpp can
+    # drive the static trampoline and the inner-API opener; production
+    # artifacts carry none of the seam symbols
+    "${cert_manager_root_dir}/interfaces/kits/c/src/cm_dialog_api.c",
   ]
 
   include_dirs = [

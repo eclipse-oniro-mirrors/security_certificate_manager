@@ -40,6 +40,7 @@ ohos_shared_library("ohcert_manager") {
   ]
 
   sources = [
+    "src/cm_dialog_api.c",
     "src/cm_native_api.c"
   ]
 
