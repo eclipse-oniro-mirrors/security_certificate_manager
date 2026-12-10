@@ -29,7 +29,7 @@ ohos_shared_library("cert_manager_service") {
   # .init_array registration (cm_sa.cpp MakeAndRegisterAbility), no dlsym
   # contract, so every other symbol can stay local (see libbluetooth_server
   # for the same pattern). This trims .dynsym/.dynstr/.hash tables.
-  version_script = "libcert_manager_service_version_script.txt"
+  version_script = "libcert_manager_service.versionscript"
   sanitize = {
     cfi = true
     cfi_cross_dso = true
