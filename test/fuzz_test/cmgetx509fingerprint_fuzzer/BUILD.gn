@@ -18,10 +18,10 @@ import("//build/test.gni")
 module_output_path = "security_certificate_manager/security_certificate_manager"
 
 ##############################fuzztest##########################################
-ohos_fuzztest("CmInitCertContextFuzzTest") {
+ohos_fuzztest("CmGetX509FingerprintFuzzTest") {
   module_out_path = module_output_path
   fuzz_config_file =
-      "${cert_manager_root_dir}/test/fuzztest/cminitcertcontext_fuzzer"
+      "${cert_manager_root_dir}/test/fuzz_test/cmgetx509fingerprint_fuzzer"
 
   cflags = [
     "-g",
@@ -29,7 +29,7 @@ ohos_fuzztest("CmInitCertContextFuzzTest") {
     "-Wno-unused-variable",
     "-fno-omit-frame-pointer",
   ]
-  sources = [ "cminitcertcontext_fuzzer.cpp" ]
+  sources = [ "cmgetx509fingerprint_fuzzer.cpp" ]
   deps = [
     "${cert_manager_root_dir}/frameworks/cert_manager_standard/main/common:libcert_manager_common_standard_static",
     "${cert_manager_root_dir}/frameworks/cert_manager_standard/main/common:libcert_manager_openssl_static",
@@ -55,7 +55,7 @@ group("fuzztest") {
 
   deps += [
     # deps file
-    ":CmInitCertContextFuzzTest",
+    ":CmGetX509FingerprintFuzzTest",
   ]
 }
 ###############################################################################

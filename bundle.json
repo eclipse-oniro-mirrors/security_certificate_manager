@@ -110,8 +110,7 @@
           "//base/security/certificate_manager/test:module_test",
           "//base/security/certificate_manager/test:multi_thread_test",
           "//base/security/certificate_manager/test:permission_test",
-          "//base/security/certificate_manager/test/fuzz_test:fuzztest",
-          "//base/security/certificate_manager/test/fuzztest:fuzztest"
+          "//base/security/certificate_manager/test/fuzz_test:fuzztest"
         ]
       }
     }

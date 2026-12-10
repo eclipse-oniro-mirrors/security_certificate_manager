@@ -18,10 +18,10 @@ import("//build/test.gni")
 module_output_path = "security_certificate_manager/security_certificate_manager"
 
 ##############################fuzztest##########################################
-ohos_fuzztest("CmGetUkeyCertFuzzTest") {
+ohos_fuzztest("CmGetCertStorePathFuzzTest") {
   module_out_path = module_output_path
   fuzz_config_file =
-      "${cert_manager_root_dir}/test/fuzztest/cmgetukeycert_fuzzer"
+      "${cert_manager_root_dir}/test/fuzz_test/cmgetcertstorepath_fuzzer"
 
   cflags = [
     "-g",
@@ -29,7 +29,7 @@ ohos_fuzztest("CmGetUkeyCertFuzzTest") {
     "-Wno-unused-variable",
     "-fno-omit-frame-pointer",
   ]
-  sources = [ "cmgetukeycert_fuzzer.cpp" ]
+  sources = [ "cmgetcertstorepath_fuzzer.cpp" ]
   deps = [
     "${cert_manager_root_dir}/frameworks/cert_manager_standard/main/common:libcert_manager_common_standard_static",
     "${cert_manager_root_dir}/interfaces/innerkits/cert_manager_standard/main:cert_manager_sdk",
@@ -53,7 +53,7 @@ group("fuzztest") {
 
   deps += [
     # deps file
-    ":CmGetUkeyCertFuzzTest",
+    ":CmGetCertStorePathFuzzTest",
   ]
 }
 ###############################################################################
