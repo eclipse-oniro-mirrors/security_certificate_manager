@@ -19,6 +19,16 @@ group("fuzztest") {
   if (os_level == "standard") {
     deps = [
       "./cmabort_fuzzer:fuzztest",
+      "./cmcheckpermission_fuzzer:fuzztest",
+      "./cmfreecredential_fuzzer:fuzztest",
+      "./cmfreeukeycertificate_fuzzer:fuzztest",
+      "./cmgetcertstorepath_fuzzer:fuzztest",
+      "./cmgetukeycert_fuzzer:fuzztest",
+      "./cmgetx509fingerprint_fuzzer:fuzztest",
+      "./cmgetx509notafter_fuzzer:fuzztest",
+      "./cmgetx509subjectnamelongformat_fuzzer:fuzztest",
+      "./cminitcertcontext_fuzzer:fuzztest",
+      "./cminstallusercacert_fuzzer:fuzztest",
       "./cmcallinggetappcertlist_fuzzer:fuzztest",
       "./cmdeleteprocessInfo_fuzzer:fuzztest",
       "./cmfinish_fuzzer:fuzztest",

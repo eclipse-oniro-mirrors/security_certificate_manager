@@ -61,11 +61,14 @@
                     desc="fuzz project config, copyright holder name in the license header is flagged by brand check"/>
                 <filteritem type="filepath" name="test/fuzz_test/cmcloudzip_fuzzer/project.xml"
                     desc="fuzz project config, copyright holder name in the license header is flagged by brand check"/>
+                <filteritem type="filepath" name="test/fuzz_test/.*/corpus/.*" desc="fuzz corpus seed files, no license header"/>
             </filefilter>
             <filefilter name="copyrightPolicyFilter" desc="Filters for copyright header policies">
                 <filteritem type="filepath" name="config/systemCertificates/.*" desc="system certificate files"/>
+                <filteritem type="filepath" name="test/fuzz_test/.*/corpus/.*" desc="fuzz corpus seed files, no license header"/>
             </filefilter>
             <filefilter name="licenseFileNamePolicyFilter" desc="Filters for LICENSE file policies">
+                <filteritem type="filepath" name="test/fuzz_test/.*/corpus/.*" desc="fuzz corpus seed files, no license header"/>
             </filefilter>
             <filefilter name="readmeFileNamePolicyFilter" desc="Filters for README file policies">
             </filefilter>
@@ -81,6 +84,16 @@
                 <filteritem type="filepath" name="test/fuzz_test/cminstallappcert_fuzzer/corpus/.*" desc="fuzz test corpus seed files"/>
                 <filteritem type="filepath" name="test/fuzz_test/cmservicerevocationcache_fuzzer/corpus/.*" desc="fuzz corpus seed files"/>
                 <filteritem type="filepath" name="test/fuzz_test/cmipcclient_fuzzer/corpus/.*" desc="fuzz corpus seed files"/>
+                <filteritem type="filepath" name="test/fuzz_test/cmcheckpermission_fuzzer/corpus/.*" desc="fuzz corpus seed files"/>
+                <filteritem type="filepath" name="test/fuzz_test/cmfreecredential_fuzzer/corpus/.*" desc="fuzz corpus seed files"/>
+                <filteritem type="filepath" name="test/fuzz_test/cmfreeukeycertificate_fuzzer/corpus/.*" desc="fuzz corpus seed files"/>
+                <filteritem type="filepath" name="test/fuzz_test/cmgetcertstorepath_fuzzer/corpus/.*" desc="fuzz corpus seed files"/>
+                <filteritem type="filepath" name="test/fuzz_test/cmgetukeycert_fuzzer/corpus/.*" desc="fuzz corpus seed files"/>
+                <filteritem type="filepath" name="test/fuzz_test/cmgetx509fingerprint_fuzzer/corpus/.*" desc="fuzz corpus seed files"/>
+                <filteritem type="filepath" name="test/fuzz_test/cmgetx509notafter_fuzzer/corpus/.*" desc="fuzz corpus seed files"/>
+                <filteritem type="filepath" name="test/fuzz_test/cmgetx509subjectnamelongformat_fuzzer/corpus/.*" desc="fuzz corpus seed files"/>
+                <filteritem type="filepath" name="test/fuzz_test/cminitcertcontext_fuzzer/corpus/.*" desc="fuzz corpus seed files"/>
+                <filteritem type="filepath" name="test/fuzz_test/cminstallusercacert_fuzzer/corpus/.*" desc="fuzz corpus seed files"/>
             </filefilter>
         </filefilterlist>
     </oatconfig>
