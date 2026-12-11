@@ -100,6 +100,17 @@ out/<product>/tests/unittest/certificate_manager/certificate_manager/cm_sdk_test
 4. **IPC 链路完整性核对** - 触及 IPC 的改动确认四件套（消息码/proxy 序列化/stub 分发/innerkit API）全部同步
 5. **安全清单逐条核对** - 见“项目约束→安全关键约束”
 
+### PR 门禁触发规则（GitCode）
+
+更新 PR（推送新 commit 到 PR 分支）后，必须按以下顺序触发门禁，不得跳步：
+
+1. 先在 PR 评论 `static-check`，仅触发静态检查（codeCheck）；
+2. 轮询 PR 评论，等待 `openharmony_ci` 发出静态检查结果（"代码门禁"/"静态检查"评论）；**静态检查通过后**再评论 `start build` 触发完整门禁（编译+测试）；
+3. 静态检查未通过时不得评论 `start build`：先修复缺陷、推送更新，再从步骤 1 重新开始。
+
+补充：
+- codeCheck 缺陷明细可从 DCP 导出接口获取：`POST https://dcp.openharmony.cn/api/codecheckAccess/ci-portal/export/v1/defect/file`，请求体 `{"projectName":"openharmony","repoName":"security_certificate_manager","taskId":"<MR_任务ID>"}`，返回 xlsx（`MR_` 任务 ID 取自门禁评论中 codecheck 报告链接的 `taskId` 参数）。DCP 的缺陷列表 API（`/event/{eventId}/codecheck/task/{taskId}`）常返回 500，导出接口更可靠。
+
 ### 如果无法运行验证
 
 说明原因（如需真机 SA 3512 运行环境、HUKS 设备级密钥、系统应用身份 `cert_manager_server`、SELinux 策略），列出推荐验证步骤与预期输出关键字（如 gtest `OK`、HiLog `[CertManager]` 前缀输出、`hdc shell` 查询 `/data/service/el1/public/cert_manager_service/certificates` 目录内容），供人工执行，不得声称已验证。

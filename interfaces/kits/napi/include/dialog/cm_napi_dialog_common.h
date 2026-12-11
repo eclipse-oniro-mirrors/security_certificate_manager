@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -30,8 +30,8 @@
 namespace CMNapi {
 using namespace OHOS::Security::CertManager::Dialog;
 
-static const std::string BUSINESS_ERROR_PROPERTY_CODE = "code";
-static const std::string BUSINESS_ERROR_PROPERTY_MESSAGE = "message";
+CM_HIDDEN_INLINE const std::string BUSINESS_ERROR_PROPERTY_CODE = "code";
+CM_HIDDEN_INLINE const std::string BUSINESS_ERROR_PROPERTY_MESSAGE = "message";
 static const int32_t RESULT_NUMBER = 2;
 
 void StartUIExtensionAbility(std::shared_ptr<CmUIExtensionRequestContext> asyncContext,
