@@ -16,6 +16,7 @@
 #include "cmopenauthdialogforukeyprovider_fuzzer.h"
 
 #include "cert_manager_api.h"
+#include "cm_dialog_api.h"
 #include "cm_fuzz_test_common.h"
 #include "cm_test_common.h"
 #include "cm_ukey_dialog_common.h"
@@ -73,6 +74,23 @@ namespace OHOS {
 
         CertmanagerTest::MockHapToken mockHap;
         (void)CmOpenUkeyAuthDialogForDriver(&dialogInfo, &ukeyAuthRequest, DummyCallback, nullptr);
+
+        /* Native wrapper layer on the same input surface (interface_sdk_c PR
+         * #7093): exercises the 401/29700006 pre-validation and the
+         * dialog-code folding of the sync return; the callback trampoline
+         * itself needs a live SA to deliver a result */
+        OH_CertManager_UkeyAuthDialogInfo ndkDialogInfo = {
+            .abilityName = { abilityNameSize, const_cast<uint8_t *>(payload) },
+            .abilityType = static_cast<OH_CertManager_AbilityType>(abilityType),
+        };
+        OH_CertManager_UkeyAuthRequest ndkRequest = {
+            .keyUri = { keyUriSize, const_cast<uint8_t *>(payload + abilityNameSize) },
+            .timeoutDuration = timeout,
+            .customData = { customDataSize,
+                const_cast<uint8_t *>(payload + abilityNameSize + keyUriSize) },
+        };
+        (void)OH_CertManager_OpenAuthDialogForUkeyProvider(&ndkDialogInfo, &ndkRequest, DummyCallback,
+            nullptr);
 
         return true;
     }

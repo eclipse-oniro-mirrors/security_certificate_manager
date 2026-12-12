@@ -20,5 +20,6 @@
     OH_CertManager_FreeCredential;
     OH_CertManager_GetUkeyCertificateList;
     OH_CertManager_ImportUkeyCert;
+    OH_CertManager_OpenAuthDialogForUkeyProvider;
   local: *;
 };
