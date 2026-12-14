@@ -32,6 +32,9 @@
 #include "cm_cert_property_rdb.h"
 #include "cm_log.h"
 #include "cm_mem.h"
+#include "cm_rdb_config.h"
+#include "cm_rdb_data_manager.h"
+#include "cm_root_ca_store_rdb.h"
 #include "cm_test_common.h"
 #include "cm_type.h"
 #include "securec.h"
@@ -74,6 +77,34 @@ const std::vector<std::string> RDB_URIS = {
     URI_RDB_ALIAS,
     URI_RDB_LEVEL,
 };
+
+/* stand-in pubkey hash for the root ca store rows: the listing matches rows
+ * by uri only, and the hash of a disabled row is only consumed when the
+ * policy file regenerates, which never happens while this suite holds rows
+ * (TearDown deletes them first) */
+const char *TEST_ROOT_CA_PK_HASH = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
+
+/* one more disabled row than GetDisabledRootCaRecords can hold: makes
+ * QueryDisabledRootCa fail on the capacity check so the listing walks the
+ * fail-open path (works whatever earlier suites did to the shared manager) */
+constexpr uint32_t FAIL_OPEN_ROW_COUNT = MAX_COUNT_CERTIFICATE_ALL + 1;
+
+/* whether a case below upserted rows into the root ca store: the per-test
+ * TearDown deletes them so an aborted case cannot leak disabled system CA
+ * state into the later suites */
+bool g_rootCaStoreDirtied = false;
+
+void DeleteRootCaStoreRows()
+{
+    using namespace OHOS::Security::CertManager;
+    RdbConfig cleanCfg;
+    cleanCfg.dbName = CERT_MANAGER_RDB_NAME;
+    cleanCfg.tableName = ROOT_CA_STORE_TABLE_NAME;
+    /* make_shared is mandatory: the manager takes shared_from_this on open */
+    auto cleanMgr = std::make_shared<CmRdbDataManager>(cleanCfg);
+    (void)cleanMgr->ExecuteSql("DELETE FROM " + ROOT_CA_STORE_TABLE_NAME,
+        std::vector<OHOS::NativeRdb::ValueObject>());
+}
 
 int RemoveTreeEntry(const char *path, const struct stat *st, int type, struct FTW *ftw)
 {
@@ -232,6 +263,10 @@ public:
             RemoveTree(subtree);
         }
         DeleteRdbRowsQuietly();
+        if (g_rootCaStoreDirtied) {
+            DeleteRootCaStoreRows();
+            g_rootCaStoreDirtied = false;
+        }
     }
 };
 
@@ -666,4 +701,168 @@ HWTEST_F(CmEngineQueryTest, CmFreeHelpers_001, TestSize.Level0)
     CmFreePathList(nullptr, 0);
     CmFreeCertFiles(nullptr, 0);
     CmFreeCertBlob(nullptr);
+}
+
+/**
+ * @tc.name: SystemCertListFailOpenOnQueryFail_001
+ * @tc.desc: the system CA listing fails open when the disabled-row query fails on capacity: it still
+ *           succeeds and reports every preset root CA as enabled.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineQueryTest, SystemCertListFailOpenOnQueryFail_001, TestSize.Level0)
+{
+    /* one disabled row over capacity makes the disabled-row query itself
+     * fail; the fail-open contract then demands the listing still succeeds
+     * (the injection works whatever earlier suites did to the shared manager) */
+    ASSERT_EQ(CreateRootCaStoreRdb(), CM_SUCCESS);
+    g_rootCaStoreDirtied = true; /* TearDown deletes the rows whatever happens below */
+    for (uint32_t i = 0; i < FAIL_OPEN_ROW_COUNT; i++) {
+        const std::string uri = "failopen" + std::to_string(i) + ".0";
+        ASSERT_EQ(UpsertRootCaStore(uri.c_str(), uri.size(), CM_ROOT_CA_ALG_TYPE_INTERNATIONAL, 0,
+            TEST_ROOT_CA_PK_HASH), CM_SUCCESS);
+    }
+
+    struct RootCaStoreRecord *disabledRecords = nullptr;
+    uint32_t disabledCount = 1;
+    EXPECT_EQ(GetDisabledRootCaRecords(&disabledRecords, &disabledCount), CMR_ERROR_BUFFER_TOO_SMALL);
+    EXPECT_EQ(disabledRecords, nullptr); /* the failure path leaves no dangling out param */
+    EXPECT_EQ(disabledCount, 0u);
+
+    struct CmContext context = BuildContext(0, 0);
+    struct CmMutableBlob pathList = { 0, nullptr };
+    ASSERT_EQ(CmGetSysCertPathList(&context, &pathList), CM_SUCCESS);
+
+    struct CmMutableBlob certFileList = { 0, nullptr };
+    ASSERT_EQ(CreateCertFileList(&pathList, &certFileList), CM_SUCCESS);
+    struct CertFileInfo *cFileList = reinterpret_cast<struct CertFileInfo *>(certFileList.data);
+    if (certFileList.size == 0) {
+        CmFreeCertFiles(cFileList, certFileList.size);
+        CmFreePathList(reinterpret_cast<struct CmMutableBlob *>(pathList.data), pathList.size);
+        GTEST_SKIP() << "no preset system CA certificates on this image";
+    }
+
+    struct CertBlob *certBlob = AllocZeroedCertBlob();
+    ASSERT_NE(certBlob, nullptr);
+    uint32_t status[MAX_COUNT_CERTIFICATE_ALL] = { 0 };
+    /* fail open: the failing store must not fail the whole listing */
+    ASSERT_EQ(CmGetCertListInfo(&context, CM_SYSTEM_TRUSTED_STORE, &certFileList, certBlob, status),
+        CM_SUCCESS);
+    for (uint32_t i = 0; i < certFileList.size; i++) {
+        EXPECT_EQ(status[i], CERT_STATUS_ENABLED);
+    }
+
+    CmFreeCertBlob(certBlob);
+    free(certBlob);
+    CmFreeCertFiles(cFileList, certFileList.size);
+    CmFreePathList(reinterpret_cast<struct CmMutableBlob *>(pathList.data), pathList.size);
+}
+
+/**
+ * @tc.name: SystemCertListDisabledRecord_001
+ * @tc.desc: a disabled root ca store row flips only the matching system CA entry to disabled.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineQueryTest, SystemCertListDisabledRecord_001, TestSize.Level0)
+{
+    struct CmContext context = BuildContext(0, 0);
+    struct CmMutableBlob pathList = { 0, nullptr };
+    ASSERT_EQ(CmGetSysCertPathList(&context, &pathList), CM_SUCCESS);
+
+    struct CmMutableBlob certFileList = { 0, nullptr };
+    ASSERT_EQ(CreateCertFileList(&pathList, &certFileList), CM_SUCCESS);
+    struct CertFileInfo *cFileList = reinterpret_cast<struct CertFileInfo *>(certFileList.data);
+    if (certFileList.size == 0) {
+        CmFreeCertFiles(cFileList, certFileList.size);
+        CmFreePathList(reinterpret_cast<struct CmMutableBlob *>(pathList.data), pathList.size);
+        GTEST_SKIP() << "no preset system CA certificates on this image";
+    }
+
+    /* disable the first listed root CA by its file name, which is also the
+     * uri the manual status matches on */
+    const char *disabledUri = reinterpret_cast<char *>(cFileList[0].fileName.data);
+    ASSERT_EQ(CreateRootCaStoreRdb(), CM_SUCCESS);
+    ASSERT_EQ(UpsertRootCaStore(disabledUri, strlen(disabledUri), CM_ROOT_CA_ALG_TYPE_INTERNATIONAL, 0,
+        TEST_ROOT_CA_PK_HASH), CM_SUCCESS);
+    /* TearDown deletes this row whatever happens below */
+    g_rootCaStoreDirtied = true;
+
+    struct CertBlob *certBlob = AllocZeroedCertBlob();
+    ASSERT_NE(certBlob, nullptr);
+    uint32_t status[MAX_COUNT_CERTIFICATE_ALL] = { 0 };
+    ASSERT_EQ(CmGetCertListInfo(&context, CM_SYSTEM_TRUSTED_STORE, &certFileList, certBlob, status),
+        CM_SUCCESS);
+
+    uint32_t idx = UriIndexOf(certBlob, certFileList.size, disabledUri);
+    ASSERT_NE(idx, certFileList.size);
+    EXPECT_EQ(status[idx], CERT_STATUS_DISABLED);
+    for (uint32_t i = 0; i < certFileList.size; i++) {
+        if (i != idx) {
+            EXPECT_EQ(status[i], CERT_STATUS_ENABLED);
+        }
+    }
+
+    CmFreeCertBlob(certBlob);
+    free(certBlob);
+    CmFreeCertFiles(cFileList, certFileList.size);
+    CmFreePathList(reinterpret_cast<struct CmMutableBlob *>(pathList.data), pathList.size);
+}
+
+/**
+ * @tc.name: UserCertListInfoConfigStatusFail_001
+ * @tc.desc: a user CA uri whose config path overflows the path buffer aborts the list with a status error.
+ * @tc.type: FUNC
+ */
+HWTEST_F(CmEngineQueryTest, UserCertListInfoConfigStatusFail_001, TestSize.Level0)
+{
+    /* 70 (config root) + 1 + 4 (user) + 1 + 6 (app) + 1 + uriLen + 7 (.config)
+     * must exceed the 256 byte confFilePath buffer, while the uri itself
+     * stays decodable (256 cap) and short enough for every file name limit */
+    std::string longUri = "oh:t=c;o=";
+    longUri.append(170, 'x');
+    longUri.append(";u=" + std::to_string(TEST_QUERY_USER) + ";a=" + std::to_string(TEST_QUERY_UID1));
+    ASSERT_EQ(longUri.size(), 195u);
+
+    const std::string uid1Dir =
+        std::string(USER_CA_STORE) + std::to_string(TEST_QUERY_USER) + "/" + std::to_string(TEST_QUERY_UID1);
+    MakeDirOrExists(uid1Dir);
+
+    const uint8_t *certData = reinterpret_cast<const uint8_t *>(g_certData06);
+    ASSERT_EQ(CmFileWrite(uid1Dir.c_str(), longUri.c_str(), 0, const_cast<uint8_t *>(certData),
+        strlen(g_certData06)), CMR_OK);
+
+    /* the alias row keeps GetCertInfo on the success path so the listing
+     * reaches the status resolution for this entry */
+    (void)DeleteCertProperty(longUri.c_str());
+    struct CertProperty prop;
+    (void)memset_s(&prop, sizeof(prop), 0, sizeof(prop));
+    ASSERT_EQ(strcpy_s(prop.uri, sizeof(prop.uri), longUri.c_str()), EOK);
+    ASSERT_EQ(strcpy_s(prop.alias, sizeof(prop.alias), "LongUriCert"), EOK);
+    ASSERT_EQ(strcpy_s(prop.subjectName, sizeof(prop.subjectName), "subject"), EOK);
+    ASSERT_EQ(strcpy_s(prop.certType, sizeof(prop.certType), "wlan"), EOK);
+    prop.certStore = static_cast<int32_t>(CM_USER_TRUSTED_STORE);
+    prop.userId = static_cast<int32_t>(TEST_QUERY_USER);
+    prop.uid = static_cast<int32_t>(TEST_QUERY_UID1);
+    prop.level = CM_AUTH_STORAGE_LEVEL_EL1;
+    ASSERT_EQ(InsertCertProperty(&prop), CM_SUCCESS);
+
+    struct CmContext context = BuildContext(TEST_QUERY_USER, TEST_QUERY_UID1);
+    struct CmMutableBlob pathList = { 0, nullptr };
+    ASSERT_EQ(CmGetCertPathList(&context, CM_USER_TRUSTED_STORE, &pathList), CM_SUCCESS);
+    ASSERT_EQ(pathList.size, 1u);
+
+    struct CmMutableBlob certFileList = { 0, nullptr };
+    ASSERT_EQ(CreateCertFileList(&pathList, &certFileList), CM_SUCCESS);
+    ASSERT_EQ(certFileList.size, 1u);
+
+    struct CertBlob *certBlob = AllocZeroedCertBlob();
+    ASSERT_NE(certBlob, nullptr);
+    uint32_t status[MAX_COUNT_CERTIFICATE_ALL] = { 0 };
+    EXPECT_EQ(CmGetCertListInfo(&context, CM_USER_TRUSTED_STORE, &certFileList, certBlob, status),
+        CMR_ERROR_GET_CERT_STATUS);
+
+    CmFreeCertBlob(certBlob);
+    free(certBlob);
+    CmFreeCertFiles(reinterpret_cast<struct CertFileInfo *>(certFileList.data), certFileList.size);
+    CmFreePathList(reinterpret_cast<struct CmMutableBlob *>(pathList.data), pathList.size);
+    (void)DeleteCertProperty(longUri.c_str());
 }

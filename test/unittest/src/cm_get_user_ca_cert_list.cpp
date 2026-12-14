@@ -17,6 +17,7 @@
 #include "cm_test_log.h"
 #include "cm_test_common.h"
 #include "cert_manager_api.h"
+#include "cert_manager_query.h"
 #include "cm_log.h"
 #include "cm_mem.h"
 #include "cm_cert_data_user.h"
@@ -830,5 +831,31 @@ HWTEST_F(CmGetUserCertListTest, CmGetUserCACertList023, TestSize.Level0)
     EXPECT_EQ(ret, CM_SUCCESS) << "Normal uninstall CA cert list failed, recode:" << ret;
     FreeCertList(certList023);
     FreeCertList(certList024);
+}
+
+/**
+ * @tc.name: CmGetUserCACertListWithMalformedUri024
+ * @tc.desc: Test engine get cert list info with malformed uri whose user/app components are missing
+ * @tc.type: FUNC
+ * @tc.require: AR000H0MJA /SR000H096P
+ */
+HWTEST_F(CmGetUserCertListTest, CmGetUserCACertListWithMalformedUri024, TestSize.Level0)
+{
+    /* the uri can be decoded successfully but its user/app components are NULL,
+     * the query must reject it instead of dereferencing the NULL pointers */
+    uint8_t fileNameBuf[] = "oh:t=c;o=NoUserApp";
+    struct CertFileInfo certFile = { { sizeof(fileNameBuf), fileNameBuf }, { 0, nullptr } };
+    struct CmMutableBlob certFileList = { 1, reinterpret_cast<uint8_t *>(&certFile) };
+
+    struct CertBlob certBlob;
+    (void)memset_s(&certBlob, sizeof(struct CertBlob), 0, sizeof(struct CertBlob));
+    uint32_t status[1] = { 0 };
+
+    struct CmContext context = { 0, 0, { 0 } };
+    int32_t ret = CmGetCertListInfo(&context, CM_USER_TRUSTED_STORE, &certFileList, &certBlob, status);
+    EXPECT_EQ(ret, CMR_ERROR_INVALID_ARGUMENT_URI)
+        << "CmGetUserCACertListWithMalformedUri024 test failed, retcode:" << ret;
+
+    CmFreeCertBlob(&certBlob);
 }
 }

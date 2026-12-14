@@ -539,6 +539,12 @@ static int32_t GetCertContext(const struct CmBlob *fileName, struct CmContext *c
         return ret;
     }
 
+    if (uriObj.user == NULL || uriObj.app == NULL) {
+        CM_LOG_E("uri user or app is invalid");
+        (void)CertManagerFreeUri(&uriObj);
+        return CMR_ERROR_INVALID_ARGUMENT_URI;
+    }
+
     uint32_t userId = 0;
     uint32_t uid = 0;
     if (CmIsNumeric(uriObj.user, strlen(uriObj.user) + 1, &userId) != CM_SUCCESS ||
@@ -620,13 +626,47 @@ int32_t GetDisabledRootCaRecords(struct RootCaStoreRecord **records, uint32_t *c
     return ret;
 }
 
+/* load the disabled root CA rows for the listing: fail open on the read path,
+ * a broken root_ca_cert_store must not fail the whole system CA listing —
+ * show every preset root CA as enabled until the store recovers (the set
+ * path stays hard-fail); GetDisabledRootCaRecords NULLs *records on failure */
+static void LoadDisabledRootCaRecords(uint32_t store, struct RootCaStoreRecord **records,
+    uint32_t *count)
+{
+    *records = NULL;
+    *count = 0;
+    if (store != CM_SYSTEM_TRUSTED_STORE) {
+        return;
+    }
+    if (GetDisabledRootCaRecords(records, count) != CM_SUCCESS) {
+        *records = NULL;
+        *count = 0;
+    }
+}
+
+/* resolve the manual status of one listing entry: the system store reports
+ * the disable state recorded in root_ca_cert_store, the other stores fall
+ * back to the per-file config status */
+static int32_t GetOneCertStatus(uint32_t store, const struct CmBlob *fileName,
+    const struct RootCaStoreRecord *disabledRecords, uint32_t disabledCount, uint32_t *status)
+{
+    if (store == CM_SYSTEM_TRUSTED_STORE) {
+        *status = GetSystemCertManualStatus(fileName, disabledRecords, disabledCount);
+        return CM_SUCCESS;
+    }
+
+    int32_t ret = CmGetCertConfigStatus((char *)fileName->data, status);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("Failed to get cert status, ret = %d", ret);
+        return CMR_ERROR_GET_CERT_STATUS;
+    }
+    return CM_SUCCESS;
+}
+
 int32_t CmGetCertListInfo(const struct CmContext *context, uint32_t store,
     const struct CmMutableBlob *certFileList, struct CertBlob *certBlob, uint32_t *status)
 {
-    int32_t ret = CM_SUCCESS;
-    struct CertFileInfo *cFileList = (struct CertFileInfo *)certFileList->data;
-
-    ret = CmMallocCertBlob(certBlob, certFileList->size);
+    int32_t ret = CmMallocCertBlob(certBlob, certFileList->size);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("malloc certBlob failed");
         return ret;
@@ -636,17 +676,9 @@ int32_t CmGetCertListInfo(const struct CmContext *context, uint32_t store,
      * root_ca_cert_store: one query up front beats one per certificate */
     struct RootCaStoreRecord *disabledRecords = NULL;
     uint32_t disabledCount = 0;
-    if (store == CM_SYSTEM_TRUSTED_STORE) {
-        ret = GetDisabledRootCaRecords(&disabledRecords, &disabledCount);
-        if (ret != CM_SUCCESS) {
-            /* fail open on the read path: a broken root_ca_cert_store must not
-             * fail the whole system CA listing — show every preset root CA as
-             * enabled until the store recovers (the set path stays hard-fail) */
-            ret = CM_SUCCESS;
-            disabledCount = 0;
-        }
-    }
+    LoadDisabledRootCaRecords(store, &disabledRecords, &disabledCount);
 
+    struct CertFileInfo *cFileList = (struct CertFileInfo *)certFileList->data;
     for (uint32_t i = 0; i < certFileList->size; i++) {
         struct CmContext certContext = {0};
         ret = GetCertContext(&cFileList[i].fileName, &certContext, context, store);
@@ -671,15 +703,10 @@ int32_t CmGetCertListInfo(const struct CmContext *context, uint32_t store,
 
         certBlob->uri[i].size = cFileList[i].fileName.size; /* uri */
 
-        if (store == CM_SYSTEM_TRUSTED_STORE) {
-            status[i] = GetSystemCertManualStatus(&cFileList[i].fileName, disabledRecords, disabledCount);
-            continue;
-        }
-        ret = CmGetCertConfigStatus((char *)cFileList[i].fileName.data, &status[i]);
+        ret = GetOneCertStatus(store, &cFileList[i].fileName, disabledRecords, disabledCount,
+            &status[i]);
         if (ret != CM_SUCCESS) {
-            CM_LOG_E("Failed to get cert status, ret = %d", ret);
-            ret = CMR_ERROR_GET_CERT_STATUS;
-            break;
+            break; /* GetOneCertStatus logged the detail */
         }
     }
     CM_FREE_PTR(disabledRecords);

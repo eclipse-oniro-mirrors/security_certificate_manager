@@ -88,6 +88,34 @@ static int32_t FindStringInStack(STACK_OF(char) *sk, const char *target)
     return CMR_ERROR;
 }
 
+static int32_t PushDedupCertAndFingerprint(X509 *cert, const char *fingerprint,
+    STACK_OF(X509) *deduplicateStack, STACK_OF(char) *fingerprintStack)
+{
+    X509 *dupCert = X509_dup(cert);
+    if (dupCert == NULL) {
+        CM_LOG_E("dupCert is null");
+        return CMR_ERROR_NULL_POINTER;
+    }
+    char *dupFingerprint = strdup(fingerprint);
+    if (dupFingerprint == NULL) {
+        X509_free(dupCert);
+        CM_LOG_E("dupFingerprint is null");
+        return CMR_ERROR_NULL_POINTER;
+    }
+    if (sk_X509_push(deduplicateStack, dupCert) <= 0) {
+        X509_free(dupCert);
+        free(dupFingerprint);
+        CM_LOG_E("sk_X509_push failed");
+        return CMR_ERROR_MALLOC_FAIL;
+    }
+    if (sk_char_push(fingerprintStack, dupFingerprint) <= 0) {
+        free(dupFingerprint);
+        CM_LOG_E("sk_char_push failed");
+        return CMR_ERROR_MALLOC_FAIL;
+    }
+    return CM_SUCCESS;
+}
+
 static int32_t DumplicateCerts(STACK_OF(X509) *certStack, STACK_OF(X509) *deduplicateStack)
 {
     if (certStack == NULL || deduplicateStack == NULL) {
@@ -106,6 +134,8 @@ static int32_t DumplicateCerts(STACK_OF(X509) *certStack, STACK_OF(X509) *dedupl
         char fingerprint[FINGERPRINT_MAX_SIZE] = {0};
         int32_t fingerprintLength = GetX509Fingerprint(cert, fingerprint, sizeof(fingerprint));
         if (fingerprintLength < 0) {
+            CM_LOG_E("get x509 fingerprint failed, ret = %d", fingerprintLength);
+            ret = fingerprintLength;
             continue;
         }
         // check is fingerprint exist or not.
@@ -113,21 +143,10 @@ static int32_t DumplicateCerts(STACK_OF(X509) *certStack, STACK_OF(X509) *dedupl
         if (fpIdx != CMR_ERROR) {
             continue;
         }
-        X509 *dupCert = X509_dup(cert);
-        if (dupCert == NULL) {
-            CM_LOG_E("dupCert is null");
-            ret = CMR_ERROR_NULL_POINTER;
+        ret = PushDedupCertAndFingerprint(cert, fingerprint, deduplicateStack, fingerprintStack);
+        if (ret != CM_SUCCESS) {
             break;
         }
-        char *dupFingerprint = strdup(fingerprint);
-        if (dupFingerprint == NULL) {
-            X509_free(dupCert);
-            CM_LOG_E("dupFingerprint is null");
-            ret = CMR_ERROR_NULL_POINTER;
-            break;
-        }
-        sk_X509_push(deduplicateStack, dupCert);
-        sk_char_push(fingerprintStack, dupFingerprint);
     }
     sk_char_pop_free(fingerprintStack, (void (*)(char *))free);
     return ret;

@@ -19,6 +19,7 @@
 
 #include "securec.h"
 
+#include "cert_manager.h"
 #include "cert_manager_auth_list_mgr.h"
 #include "cert_manager_check.h"
 #include "cert_manager_key_operation.h"
@@ -366,8 +367,8 @@ static int32_t CmAuthRemoveGrantedAppLocked(const struct CmContext *context, con
             break;
         }
         if (level == ERROR_LEVEL) {
-            level = CM_AUTH_STORAGE_LEVEL_EL1;
-            CM_LOG_I("Remove granted app level is ERROR_LEVEL, change to default level el1");
+            level = CmGetInstallDefaultLevel(CM_CREDENTIAL_STORE);
+            CM_LOG_I("Remove granted app level is ERROR_LEVEL, change to install default level");
         }
 
         ret = CheckCallerIsProducer(context, &uriObj);
@@ -427,8 +428,8 @@ int32_t CmAuthGrantAppCertificate(const struct CmContext *context, const struct 
             break;
         }
         if (level == ERROR_LEVEL) {
-            level = CM_AUTH_STORAGE_LEVEL_EL1;
-            CM_LOG_I("grant level is ERROR_LEVEL, change to default level el1");
+            level = CmGetInstallDefaultLevel(CM_CREDENTIAL_STORE);
+            CM_LOG_I("grant level is ERROR_LEVEL, change to install default level");
         }
 
         ret = CheckCallerIsProducer(context, &uriObj);
@@ -621,8 +622,8 @@ int32_t CmAuthIsAuthorizedApp(const struct CmContext *context, const struct CmBl
             break;
         }
         if (level == ERROR_LEVEL) {
-            level = CM_AUTH_STORAGE_LEVEL_EL1;
-            CM_LOG_I("Is authed app level is ERROR_LEVEL, change to default level el1");
+            level = CmGetInstallDefaultLevel(CM_CREDENTIAL_STORE);
+            CM_LOG_I("Is authed app level is ERROR_LEVEL, change to install default level");
         }
 
         ret = CheckIsAuthorizedApp(&uriObj, level);
@@ -736,8 +737,8 @@ int32_t CmAuthDeleteAuthInfoByUserId(uint32_t userId, const struct CmBlob *uri)
             break;
         }
         if (level == ERROR_LEVEL) {
-            level = CM_AUTH_STORAGE_LEVEL_EL1;
-            CM_LOG_I("Delete auth user level is ERROR_LEVEL, change to default level el1");
+            level = CmGetInstallDefaultLevel(CM_CREDENTIAL_STORE);
+            CM_LOG_I("Delete auth user level is ERROR_LEVEL, change to install default level");
         }
 
         ret = DeleteAuthInfo(userId, uri, &appUidList, level);
@@ -783,8 +784,8 @@ int32_t CmAuthDeleteAuthInfoByUid(uint32_t userId, uint32_t targetUid, const str
             break;
         }
         if (level == ERROR_LEVEL) {
-            level = CM_AUTH_STORAGE_LEVEL_EL1;
-            CM_LOG_I("Delete auth app level is ERROR_LEVEL, change to default level el1");
+            level = CmGetInstallDefaultLevel(CM_CREDENTIAL_STORE);
+            CM_LOG_I("Delete auth app level is ERROR_LEVEL, change to install default level");
         }
 
         uint32_t appUid[] = { targetUid };
@@ -815,8 +816,8 @@ static int32_t CheckCommonPermission(const struct CmContext *context, const stru
         return ret;
     }
     if (level == ERROR_LEVEL) {
-        level = CM_AUTH_STORAGE_LEVEL_EL1;
-        CM_LOG_I("Check permission level is ERROR_LEVEL, change to default level el1");
+        level = CmGetInstallDefaultLevel(CM_CREDENTIAL_STORE);
+        CM_LOG_I("Check permission level is ERROR_LEVEL, change to install default level");
     }
 
     ret = CheckCallerIsProducer(context, uriObj);

@@ -43,6 +43,12 @@ int32_t CmRemoveAppCert(const struct CmContext *context, const struct CmBlob *ke
 
 int32_t CmRemoveAllAppCert(const struct CmContext *context);
 
+/* Level used when the rdb row is unreadable: it must match the level the
+ * key was imported with or the follow-up key operation (mac check, key
+ * delete) misses it; mirrors the install defaults in StoreKeyAndCert
+ * (public credentials at el2, the remaining credential stores at el1). */
+enum CmAuthStorageLevel CmGetInstallDefaultLevel(const uint32_t store);
+
 int32_t CmServiceGetAppCertList(const struct CmContext *context, uint32_t store, struct CmBlob *fileNames,
     const uint32_t fileSize, uint32_t *fileCount);
 

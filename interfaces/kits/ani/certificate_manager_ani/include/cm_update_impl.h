@@ -21,14 +21,13 @@
 
 namespace OHOS::Security::CertManager::Ani {
 class CmUpdateImpl : public CertManagerAniImpl {
-private:
+public:
     /* ani params */
     ani_arraybuffer aniHandle = nullptr;
     ani_arraybuffer aniData = nullptr;
     /* parsed params */
     CmBlob handle = { 0 };
     CmBlob data = { 0 };
-public:
     CmUpdateImpl(ani_env *env, ani_arraybuffer aniHandle, ani_arraybuffer aniData);
     ~CmUpdateImpl() {};
 

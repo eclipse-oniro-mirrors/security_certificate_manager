@@ -24,6 +24,7 @@
 #include "cm_type.h"
 #include "cm_type_free.h"
 #include "cm_ukey_ability_type.h"
+#include "cert_manager_uri_list.h"
 
 const char *HUKS_SYSCAP = "SystemCapability.Security.Huks.CryptoExtension";
 
@@ -475,45 +476,6 @@ CM_API_EXPORT int32_t CmInstallUserCACert(const struct CmBlob *userCert,
     int32_t ret = CmInstallUserTrustedCertByFormat(&installInfo, status, certUri, PEM_DER);
     CM_LOG_I("leave install user ca cert, result = %d", ret);
     return ret;
-}
-
-static int32_t UnpackCertUriList(struct CertUriList *certUriList, uint8_t *inData, uint32_t dataSize)
-{
-    if (certUriList == NULL || inData == NULL || dataSize < sizeof(uint32_t)) {
-        CM_LOG_E("invalid argument");
-        return CMR_ERROR_INVALID_ARGUMENT;
-    }
-    uint8_t *data = inData;
-    uint32_t certCount = *(uint32_t *)data;
-    if (dataSize < (sizeof(uint32_t) + (certCount * MAX_LEN_URI))) {
-        CM_LOG_E("buffer size too small");
-        return CMR_ERROR_BUFFER_TOO_SMALL;
-    }
-    data += sizeof(uint32_t);
-    certUriList->certCount = certCount;
-
-    uint32_t uriListSize = (sizeof(struct CmBlob) + MAX_LEN_URI) * certCount;
-    struct CmBlob *uriList = (struct CmBlob *)CmMalloc(uriListSize);
-    if (uriList == NULL) {
-        CM_LOG_E("memory operation failed");
-        return CMR_ERROR_MALLOC_FAIL;
-    }
-    (void)memset_s(uriList, uriListSize, 0, uriListSize);
-
-    uint8_t *uriData = (uint8_t *)uriList + (sizeof(struct CmBlob) * certCount);
-
-    if (memcpy_s(uriData, MAX_LEN_URI * certCount, data, MAX_LEN_URI * certCount) != EOK) {
-        CM_LOG_E("memory copy failed");
-        CM_FREE_PTR(uriList);
-        return CMR_ERROR_MEM_OPERATION_COPY;
-    }
-    for (uint32_t i = 0; i < certCount; ++i) {
-        uriList[i].data = uriData;
-        uriList[i].size = MAX_LEN_URI;
-        uriData += MAX_LEN_URI;
-    }
-    certUriList->uriList = uriList;
-    return CM_SUCCESS;
 }
 
 CM_API_EXPORT int32_t CmInstallUserTrustedP7BCert(const struct CmInstallCertInfo *installCertInfo, const bool status,

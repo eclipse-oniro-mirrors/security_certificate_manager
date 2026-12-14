@@ -22,9 +22,9 @@
 
 #include "datashare_helper.h"
 #include "iservice_registry.h"
+#include "system_ability_definition.h"
 
 #include "cm_log.h"
-#include "cm_sa.h"
 
 namespace {
 /* the global settings table and its DataAbility extension, the same
@@ -38,8 +38,9 @@ const char SETTINGS_KEYWORD_COLUMN[] = "KEYWORD";
 const char SETTINGS_VALUE_COLUMN[] = "VALUE";
 
 /* the certificate manager SA id (3512), the token whose remote object
- * authorizes the silent DataShare settings access */
-using OHOS::Security::CertManager::SA_ID_KEYSTORE_SERVICE;
+ * authorizes the silent DataShare settings access: spelled with the
+ * public samgr registry id so this module never depends on the
+ * cm_sa.h skeleton header (the sa module already depends on this one) */
 
 /*
  * The DataShare access, print_fwk's print_setting_data_helper.cpp pattern:
@@ -55,7 +56,7 @@ std::shared_ptr<OHOS::DataShare::DataShareHelper> CreateSettingsHelper(void)
         CM_LOG_E("cloud setting query failed, no system ability manager");
         return nullptr;
     }
-    OHOS::sptr<OHOS::IRemoteObject> remoteObj = samgr->GetSystemAbility(SA_ID_KEYSTORE_SERVICE);
+    OHOS::sptr<OHOS::IRemoteObject> remoteObj = samgr->GetSystemAbility(OHOS::CERT_MANAGER_SERVICE_SA_ID);
     if (remoteObj == nullptr) {
         CM_LOG_E("cloud setting query failed, no keystore service remote");
         return nullptr;

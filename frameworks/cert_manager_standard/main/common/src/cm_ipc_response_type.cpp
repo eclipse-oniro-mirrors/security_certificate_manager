@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -133,11 +133,15 @@ bool CredentialDetailListParcelInfo::ReadFromParcel(Parcel &parcel)
     for (uint32_t i = 0; i < credentialDetailList->credentialCount; ++i) {
         if (!ReadCredentialFromParcel(parcel, &credentialDetailList->credential[i])) {
             CM_LOG_E("read credential failed, the failed index is %u", i);
+            CmFreeUkeyCertList(credentialDetailList);
+            CM_FREE_PTR(credentialDetailList);
             return false;
         }
         uint32_t certPurpose = 0;
         if (!parcel.ReadUint32(certPurpose)) {
             CM_LOG_E("read certPurpose failed");
+            CmFreeUkeyCertList(credentialDetailList);
+            CM_FREE_PTR(credentialDetailList);
             return false;
         }
         credentialDetailList->credential[i].certPurpose = static_cast<enum CmCertificatePurpose>(certPurpose);

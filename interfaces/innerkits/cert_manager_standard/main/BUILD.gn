@@ -41,6 +41,7 @@ if (os_level == "standard") {
 
     sources = [
       "../source/cert_manager_api.c",
+      "../source/cert_manager_uri_list.c",
       "../source/cm_revocation_cache_api.cpp",
     ]
 
