@@ -91,6 +91,7 @@ static int32_t ReadConfigValueFromResultSet(const std::shared_ptr<NativeRdb::Abs
     int32_t ret = resultSet->GoToFirstRow();
     if (ret != NativeRdb::E_OK) {
         CM_LOG_E("GoToFirstRow failed");
+        resultSet->Close();
         return CMR_ERROR_QUERY_RDB_DATA_FAIL;
     }
 
@@ -98,6 +99,7 @@ static int32_t ReadConfigValueFromResultSet(const std::shared_ptr<NativeRdb::Abs
     ret = resultSet->GetColumnIndex(COLUMN_CONFIG_VALUE, columnIndex);
     if (ret != NativeRdb::E_OK) {
         CM_LOG_E("GetColumnIndex failed");
+        resultSet->Close();
         return CMR_ERROR_QUERY_RDB_DATA_FAIL;
     }
 

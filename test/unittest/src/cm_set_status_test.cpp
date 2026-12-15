@@ -30,6 +30,7 @@
 #include "cm_rdb_config.h"
 #include "cm_rdb_data_manager.h"
 #include "cm_root_ca_store_rdb.h"
+#include "cert_manager_status.h"
 
 using namespace testing::ext;
 using namespace CertmanagerTest;
@@ -367,5 +368,21 @@ HWTEST_F(CmSetCertStatusTest, GetSystemCertPkHash006, TestSize.Level0)
     struct CmBlob invalidUriBlob = {strlen(invalidUri) + 1, (uint8_t *)invalidUri};
     EXPECT_EQ(CmGetSystemCertPkHash(&context, &invalidUriBlob, pkHash, sizeof(pkHash)),
         CMR_ERROR_NOT_EXIST);
+}
+
+/**
+ * @tc.name: GetCertConfigStatusAbnormalTest005
+ * @tc.desc: Test get cert config status with malformed uri whose user/app components are missing
+ * @tc.type: FUNC
+ * @tc.require: AR000H0MJA /SR000H096P
+ */
+HWTEST_F(CmSetCertStatusTest, GetCertConfigStatusAbnormalTest005, TestSize.Level0)
+{
+    /* the uri can be decoded successfully but its user/app components are NULL */
+    const char *malformedUri = "oh:t=c;o=NoUserApp";
+    uint32_t status = CERT_STATUS_ENANLED;
+    int32_t ret = CmGetCertConfigStatus(malformedUri, &status);
+    EXPECT_EQ(ret, CMR_ERROR_INVALID_ARGUMENT_URI)
+        << "GetCertConfigStatusAbnormalTest005 test failed, retcode:" << ret;
 }
 }

@@ -55,6 +55,11 @@ int32_t CmGetCertConfigStatus(const char *fileName, uint32_t *status)
         CM_LOG_E("Failed to decode uri, ret = %d", ret);
         return ret;
     }
+    if (uriObj.user == NULL || uriObj.app == NULL) {
+        CM_LOG_E("uri user or app is invalid");
+        (void)CertManagerFreeUri(&uriObj);
+        return CMR_ERROR_INVALID_ARGUMENT_URI;
+    }
     char confFilePath[CERT_MAX_PATH_LEN] = { 0 };
     if (sprintf_s(confFilePath, CERT_MAX_PATH_LEN, "%s/%s/%s/%s%s", CERT_BACKUP_CONFIG_ROOT_DIR, uriObj.user,
         uriObj.app, fileName, CERT_CONFIG_FILE_SUFFIX) < 0) {

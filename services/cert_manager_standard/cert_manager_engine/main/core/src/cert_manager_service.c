@@ -391,8 +391,8 @@ int32_t CmServiceInit(const struct CmContext *context, const struct CmBlob *auth
         return ret;
     }
     if (level == ERROR_LEVEL) {
-        level = CM_AUTH_STORAGE_LEVEL_EL1;
-        CM_LOG_I("Init level is ERROR_LEVEL, change to default level el1");
+        level = CmGetInstallDefaultLevel(store);
+        CM_LOG_I("Init level is ERROR_LEVEL, change to install default level");
     }
 
     ret = CmKeyOpInit(context, &commonUri, spec, level, handle);
@@ -1374,7 +1374,7 @@ int32_t CmUninstallUserCert(const struct CmContext *context, const struct CmBlob
 
         ret = DeleteCertProperty((char *)certUri->data);
         if (ret != CM_SUCCESS) {
-            CM_LOG_E("Failed delete cert: %s rdbData", (char *)certUri->data);
+            CM_LOG_E("Failed delete cert rdbData, ret = %d", ret);
             break;
         }
 

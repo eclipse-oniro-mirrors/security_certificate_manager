@@ -51,7 +51,7 @@ static void DeleteAuth(const struct CmContext *context, const char *fileName, bo
     return;
 }
 
-static int32_t CmTraversalDirActionCredential(const char *filePath, const char *fileName)
+static int32_t CmTraversalDirActionCredential(const char *filePath, const char *fileName, const uint32_t store)
 {
     int32_t ret = remove(filePath);
     if (ret != CM_SUCCESS) {
@@ -63,15 +63,15 @@ static int32_t CmTraversalDirActionCredential(const char *filePath, const char *
     enum CmAuthStorageLevel level;
     /* the level only steers the key deletion below: an unreadable row
      * must not skip the row and key cleanup, so fall back to the
-     * default level and keep going */
+     * install default level and keep going */
     ret = GetRdbAuthStorageLevel(&keyUri, &level);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("get storage level failed, ret: %d", ret);
-        level = CM_AUTH_STORAGE_LEVEL_EL1;
+        level = CmGetInstallDefaultLevel(store);
     }
     if (level == ERROR_LEVEL) {
-        level = CM_AUTH_STORAGE_LEVEL_EL1;
-        CM_LOG_I("Traversal dir level is ERROR_LEVEL, change to default level el1");
+        level = CmGetInstallDefaultLevel(store);
+        CM_LOG_I("Traversal dir level is ERROR_LEVEL, change to install default level");
     }
 
     /* the rdb row must not outlive its file: delete it together with the
@@ -118,7 +118,7 @@ static int32_t CmTraversalDirAction(const struct CmContext *context, const char 
             __attribute__((fallthrough));
         case CM_PRI_CREDENTIAL_STORE:
         case CM_SYS_CREDENTIAL_STORE:
-            ret = CmTraversalDirActionCredential(filePath, fileName);
+            ret = CmTraversalDirActionCredential(filePath, fileName, store);
             break;
         case CM_USER_TRUSTED_STORE:
             ret = CmTraversalDirActionUserCa(context, filePath, fileName, store);

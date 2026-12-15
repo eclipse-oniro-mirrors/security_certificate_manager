@@ -28,6 +28,7 @@
 
 #include "cert_manager.h"
 #include "cert_manager_check.h"
+#include "cert_manager_file.h"
 #include "cert_manager_file_operator.h"
 #include "cert_manager_key_operation.h"
 #include "cert_manager_mem.h"
@@ -540,8 +541,30 @@ static int32_t GetCredCertName(struct CmContext *context, const struct CmAppCert
     return ret;
 }
 
+static void RollbackAppCertInstall(const struct CmContext *context, const struct CmBlob *keyUri,
+    const uint32_t store, const enum CmAuthStorageLevel level)
+{
+    /* best effort rollback: remove the imported huks key and the cert file, keep the original error */
+    int32_t ret = CmKeyOpDeleteKey(keyUri, level);
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("rollback remove imported key failed, ret = %d", ret);
+    }
+
+    char uidPath[CERT_MAX_PATH_LEN] = { 0 };
+    ret = ConstructUidPath(context, store, uidPath, sizeof(uidPath));
+    if (ret != CM_SUCCESS) {
+        CM_LOG_E("rollback construct uid path failed, ret = %d", ret);
+        return;
+    }
+    ret = CertManagerFileRemove(uidPath, (char *)keyUri->data);
+    if (ret != CMR_OK) {
+        CM_LOG_E("rollback remove cert file failed, ret = %d", ret);
+    }
+}
+
 static int32_t StoreKeyAndCert(const struct CmContext *context, const struct CmAppCertParam *param,
-    struct AppCert *appCert, EVP_PKEY *priKey, struct CmBlob *keyUri)
+    struct AppCert *appCert, EVP_PKEY *priKey, struct CmBlob *keyUri,
+    enum CmAuthStorageLevel *importedLevel)
 {
     int32_t ret = CmCheckCertCount(context, param->store, (char *)keyUri->data);
     if (ret != CM_SUCCESS) {
@@ -589,8 +612,11 @@ static int32_t StoreKeyAndCert(const struct CmContext *context, const struct CmA
     ret = StoreAppCert(context, appCert, param->store, keyUri);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("store App Cert failed");
+        RollbackAppCertInstall(context, keyUri, param->store, level);
         return ret;
     }
+
+    *importedLevel = level;
     return CM_SUCCESS;
 }
 
@@ -607,6 +633,7 @@ int32_t CmInstallAppCertPro(
     uint8_t displayBuf[MAX_LEN_CERT_ALIAS] = { 0 };
     struct CmBlob displayName = { sizeof(displayBuf), displayBuf };
     struct CertName certName = { &displayName, &objectName, &subjectName };
+    enum CmAuthStorageLevel importedLevel = CM_AUTH_STORAGE_LEVEL_EL1;
     int32_t ret;
     do {
         ret = GetCredCertName(context, certParam, &priKey, &certName, &appCert);
@@ -621,17 +648,18 @@ int32_t CmInstallAppCertPro(
             break;
         }
 
-        ret = StoreKeyAndCert(context, certParam, &appCert, priKey, keyUri);
+        ret = StoreKeyAndCert(context, certParam, &appCert, priKey, keyUri, &importedLevel);
         if (ret != CM_SUCCESS) {
             CM_LOG_E("StoreKeyAndCert fail");
             break;
         }
         struct CertPropertyOri propertyOri = { context, keyUri, &displayName, &subjectName,
-            certParam->store, certParam->level };
+            certParam->store, importedLevel };
 
         ret = RdbInsertCertProperty(&propertyOri);
         if (ret != CM_SUCCESS) {
             CM_LOG_E("Failed to RdbInsertCertProperty");
+            RollbackAppCertInstall(context, keyUri, certParam->store, importedLevel);
             break;
         }
     } while (0);

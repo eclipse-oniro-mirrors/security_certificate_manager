@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -139,9 +139,34 @@ int32_t CmParsePkcs12Cert(const struct CmBlob *p12Cert, char *passWd, EVP_PKEY *
 }
 
 
-static int32_t CmGetPemDerCertChain(const struct CmBlob *certChain, STACK_OF(X509) *fullChain)
+static int32_t CmReadDerCertsToChain(BIO *bio, STACK_OF(X509) *fullChain)
 {
     X509 *tmpCert = NULL;
+    while ((tmpCert = d2i_X509_bio(bio, NULL)) != NULL) {
+        if (sk_X509_push(fullChain, tmpCert) <= 0) {
+            CM_LOG_E("sk_X509_push faild");
+            X509_free(tmpCert);
+            return CMR_ERROR_OPENSSL_FAIL;
+        }
+    }
+    return CM_SUCCESS;
+}
+
+static int32_t CmReadPemCertsToChain(BIO *bio, STACK_OF(X509) *fullChain)
+{
+    X509 *tmpCert = NULL;
+    while ((tmpCert = PEM_read_bio_X509(bio, NULL, NULL, NULL)) != NULL) {
+        if (sk_X509_push(fullChain, tmpCert) <= 0) {
+            CM_LOG_E("sk_X509_push faild");
+            X509_free(tmpCert);
+            return CMR_ERROR_OPENSSL_FAIL;
+        }
+    }
+    return CM_SUCCESS;
+}
+
+static int32_t CmGetPemDerCertChain(const struct CmBlob *certChain, STACK_OF(X509) *fullChain)
+{
     BIO *bio = NULL;
     int32_t ret = CM_SUCCESS;
 
@@ -155,17 +180,10 @@ static int32_t CmGetPemDerCertChain(const struct CmBlob *certChain, STACK_OF(X50
 
         if (certChain->data[0] == ASN1_TAG_TYPE_SEQ) {
             // Der format
-            while ((tmpCert = d2i_X509_bio(bio, NULL)) != NULL) {
-                sk_X509_push(fullChain, tmpCert);
-                // avoid double free
-                tmpCert = NULL;
-            }
+            ret = CmReadDerCertsToChain(bio, fullChain);
         } else {
             // Pem format and other format
-            while ((tmpCert = PEM_read_bio_X509(bio, NULL, NULL, NULL)) != NULL) {
-                sk_X509_push(fullChain, tmpCert);
-                tmpCert = NULL;
-            };
+            ret = CmReadPemCertsToChain(bio, fullChain);
         }
     } while (0);
 

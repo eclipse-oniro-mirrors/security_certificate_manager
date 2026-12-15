@@ -80,6 +80,7 @@ int32_t CmSignatureFinishImpl::UnpackResult()
 
 void CmSignatureFinishImpl::OnFinish()
 {
+    CM_FREE_BLOB(this->handle);
     CM_FREE_BLOB(this->signature);
     return;
 }

@@ -898,7 +898,7 @@ HWTEST_F(CmEngineAppCertTest, CmEngineAuthUriParsingEdge_001, TestSize.Level0)
 
 /**
  * @tc.name: CmEngineAuthErrorLevelFlow_001
- * @tc.desc: a missing rdb row degrades the grant and remove level to the default el1.
+ * @tc.desc: a missing rdb row degrades the grant and remove level to the install default (el2 for common credentials).
  * @tc.type: FUNC
  */
 HWTEST_F(CmEngineAppCertTest, CmEngineAuthErrorLevelFlow_001, TestSize.Level0)

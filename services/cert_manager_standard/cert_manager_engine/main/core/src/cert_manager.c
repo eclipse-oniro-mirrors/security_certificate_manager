@@ -264,6 +264,14 @@ int32_t CertManagerFindCertFileNameByUri(const struct CmContext *context, const 
     return ret;
 }
 
+/* mirrors the install defaults in StoreKeyAndCert: public credentials are
+ * imported at el2, the remaining credential stores at el1, so key
+ * operations after an rdb row loss still target the imported level */
+enum CmAuthStorageLevel CmGetInstallDefaultLevel(const uint32_t store)
+{
+    return (store == CM_CREDENTIAL_STORE) ? CM_AUTH_STORAGE_LEVEL_EL2 : CM_AUTH_STORAGE_LEVEL_EL1;
+}
+
 static int32_t GetRdbCertLevelAndCheckStore(const struct CmBlob *keyUri, const uint32_t store,
     struct CertProperty *certProp, enum CmAuthStorageLevel *level)
 {
@@ -276,8 +284,8 @@ static int32_t GetRdbCertLevelAndCheckStore(const struct CmBlob *keyUri, const u
     }
 
     if (certProp->level == ERROR_LEVEL) {
-        *level = CM_AUTH_STORAGE_LEVEL_EL1;
-        CM_LOG_I("Remove cred level is ERROR_LEVEL, change to default level el1");
+        *level = CmGetInstallDefaultLevel(store);
+        CM_LOG_I("Remove cred level is ERROR_LEVEL, change to install default level");
     } else {
         *level = certProp->level;
     }
@@ -334,7 +342,7 @@ int32_t CmRemoveAppCert(const struct CmContext *context, const struct CmBlob *ke
 
     ret = DeleteCertProperty((char *)keyUri->data);
     if (ret != CM_SUCCESS) {
-        CM_LOG_E("Failed delete cert: %s rdbData", (char *)keyUri->data);
+        CM_LOG_E("Failed delete cert rdbData, ret = %d", ret);
         return ret;
     }
 
@@ -473,7 +481,8 @@ int32_t CmGetUri(const char *filePath, struct CmBlob *uriBlob)
     return CM_SUCCESS;
 }
 
-static int32_t GetUriAndDeleteRdbData(const char *filePath, struct CmBlob *uriBlob, enum CmAuthStorageLevel *level)
+static int32_t GetUriAndDeleteRdbData(const char *filePath, const uint32_t store, struct CmBlob *uriBlob,
+    enum CmAuthStorageLevel *level)
 {
     int32_t ret = CmGetUri(filePath, uriBlob);
     if (ret != CM_SUCCESS) {
@@ -483,15 +492,15 @@ static int32_t GetUriAndDeleteRdbData(const char *filePath, struct CmBlob *uriBl
 
     /* The level only steers the key deletion below: an unreadable row
      * must not skip the row and key cleanup, so fall back to the
-     * default level and keep going */
+     * install default level and keep going */
     ret = GetRdbAuthStorageLevel(uriBlob, level);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("get rdb auth storage level failed, ret = %d", ret);
-        *level = CM_AUTH_STORAGE_LEVEL_EL1;
+        *level = CmGetInstallDefaultLevel(store);
     }
     if (*level == ERROR_LEVEL) {
-        *level = CM_AUTH_STORAGE_LEVEL_EL1;
-        CM_LOG_I("Delete rdb level is ERROR_LEVEL, change to default level el1");
+        *level = CmGetInstallDefaultLevel(store);
+        CM_LOG_I("Delete rdb level is ERROR_LEVEL, change to install default level");
     }
 
     /* The key is the secret that must not outlive the credential: keep
@@ -499,7 +508,7 @@ static int32_t GetUriAndDeleteRdbData(const char *filePath, struct CmBlob *uriBl
      * failure is only recorded here */
     ret = DeleteCertProperty((char *)uriBlob->data);
     if (ret != CM_SUCCESS) {
-        CM_LOG_E("Failed delete cert: %s rdbData", (char *)uriBlob->data);
+        CM_LOG_E("Failed delete cert rdbData, ret = %d", ret);
     }
     return CM_SUCCESS;
 }
@@ -543,7 +552,7 @@ static int32_t CmRemoveSpecifiedAppCert(const struct CmContext *context, const u
             uriBlob.size = sizeof(uriBuf);
             (void)memset_s(uriBuf, uriBlob.size, 0, uriBlob.size);
             enum CmAuthStorageLevel level;
-            if (GetUriAndDeleteRdbData((char *)fileNames[i].data, &uriBlob, &level) != CM_SUCCESS) {
+            if (GetUriAndDeleteRdbData((char *)fileNames[i].data, store, &uriBlob, &level) != CM_SUCCESS) {
                 CM_LOG_E("Get uri failed");
                 continue;
             }
@@ -570,9 +579,11 @@ int32_t CmRemoveAllAppCert(const struct CmContext *context)
         return CMR_ERROR_NOT_SYSTEMP_APP;
     }
 
-    /* Only public and private credential removed can be returned */
     /* remove pubic credential app cert */
     int32_t ret = CmRemoveSpecifiedAppCert(context, CM_CREDENTIAL_STORE);
+    /* keep the first failure: a later store's success must not mask it,
+     * or the caller believes every credential was removed */
+    int32_t retCode = ret;
     if (ret != CM_SUCCESS) {
         CM_LOG_E("remove pubic credential app cert failed");
     }
@@ -581,15 +592,21 @@ int32_t CmRemoveAllAppCert(const struct CmContext *context)
     ret = CmRemoveSpecifiedAppCert(context, CM_PRI_CREDENTIAL_STORE);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("remove private credential app cert failed");
+        if (retCode == CM_SUCCESS) {
+            retCode = ret;
+        }
     }
 
     /* remove system credential app cert */
     ret = CmRemoveSpecifiedAppCert(context, CM_SYS_CREDENTIAL_STORE);
     if (ret != CM_SUCCESS) {
         CM_LOG_E("remove system credential app cert failed");
+        if (retCode == CM_SUCCESS) {
+            retCode = ret;
+        }
     }
 
-    return ret;
+    return retCode;
 }
 
 int32_t CmServiceGetAppCertList(const struct CmContext *context, uint32_t store, struct CmBlob *credFilePaths,
@@ -1012,7 +1029,7 @@ static int32_t RemoveAllUserCert(const struct CmContext *context, uint32_t store
         }
         ret = DeleteCertProperty((char *)certUri.data);
         if (ret != CM_SUCCESS) {
-            CM_LOG_E("Failed delete cert: %s rdbData", (char *)certUri.data);
+            CM_LOG_E("Failed delete cert rdbData, ret = %d", ret);
         }
     }
 

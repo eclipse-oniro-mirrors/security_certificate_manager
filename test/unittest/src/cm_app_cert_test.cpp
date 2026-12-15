@@ -14,6 +14,9 @@
  */
 
 #include <gtest/gtest.h>
+#include <cerrno>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "cert_manager_api.h"
 #include "cm_cert_data_ecc.h"
@@ -27,6 +30,10 @@
 #include "cert_manager_auth_mgr.h"
 #include "cm_test_common.h"
 #include "cm_cert_property_rdb.h"
+#include "cert_manager.h"
+#include "cert_manager_app_cert_process.h"
+#include "cert_manager_key_operation.h"
+#include "cert_manager_storage.h"
 
 #include "accesstoken_kit.h"
 #include "token_setproc.h"
@@ -93,6 +100,24 @@ static const uint8_t g_p12AbnormalCertinfo[] = {
     0xb1, 0x00, 0x87, 0x59, 0x5c, 0x94, 0x78, 0x29, 0xaa, 0x7b, 0x9c, 0x5c, 0x61, 0xff, 0xcc, 0x32,
     0x14, 0x4e, 0xc3, 0x1b, 0x96
 };
+
+constexpr uint32_t TEST_ROLLBACK_USER_ID = 100;
+constexpr uint32_t TEST_ROLLBACK_UID = 55500137;
+
+/* in-process probe: whether the huks key referenced by keyUri exists */
+static bool CmTestIsSignKeyExist(const struct CmContext *context, const struct CmBlob *keyUri)
+{
+    struct CmSignatureSpec spec = { CM_KEY_PURPOSE_SIGN, CM_PADDING_PSS, CM_DIGEST_SHA256 };
+    uint64_t handleValue = 0;
+    struct CmBlob handle = { sizeof(handleValue), reinterpret_cast<uint8_t *>(&handleValue) };
+
+    int32_t ret = CmKeyOpInit(context, keyUri, &spec, CM_AUTH_STORAGE_LEVEL_EL1, &handle);
+    if (ret != CM_SUCCESS) {
+        return false; /* init fails when the key does not exist */
+    }
+    (void)CmKeyOpProcess(SIGN_VERIFY_CMD_ABORT, context, &handle, NULL, NULL);
+    return true;
+}
 
 static bool FindCredentialAbstract(const struct CredentialAbstract *abstract, const struct CredentialList *listCert)
 {
@@ -1126,6 +1151,78 @@ HWTEST_F(CmAppCertTest, AppCertInstallPwdTest003, TestSize.Level0)
     int32_t ret = CmInstallAppCert(&appCert, &appCertPwd, &certAlias, CM_CREDENTIAL_STORE, &keyUri);
     EXPECT_EQ(ret, CMR_ERROR_INVALID_ARGUMENT) << \
         "AppCertInstallPwdTest003 33 bytes sepcial pwd test failed, retcode:" << ret;
+}
+
+/**
+ * @tc.name: AppCertInstallStoreFailRollbackTest001
+ * @tc.desc: Test huks key is rolled back when install fails on storing the app cert file
+ * @tc.type: FUNC
+ * @tc.require: AR000H0MI8 /SR000H09N9
+ */
+HWTEST_F(CmAppCertTest, AppCertInstallStoreFailRollbackTest001, TestSize.Level0)
+{
+    (void)CreateCertPropertyRdb();
+
+    struct CmContext context = { 0 };
+    context.userId = TEST_ROLLBACK_USER_ID;
+    context.uid = TEST_ROLLBACK_UID;
+    const char *pkgName = "cm_sdk_test";
+    (void)memcpy_s(context.packageName, sizeof(context.packageName), pkgName, strlen(pkgName));
+
+    uint8_t certAliasBuf[] = "keyA";
+    struct CmBlob certAlias = { sizeof(certAliasBuf), certAliasBuf };
+    struct CmAppCertParam certParam = { 0 };
+    certParam.appCert = const_cast<struct CmBlob *>(&g_appCert);
+    certParam.appCertPwd = const_cast<struct CmBlob *>(&g_appCertPwd);
+    certParam.certAlias = &certAlias;
+    certParam.store = CM_SYS_CREDENTIAL_STORE;
+    certParam.userId = context.userId;
+    certParam.level = CM_AUTH_STORAGE_LEVEL_EL1;
+    certParam.credFormat = FILE_P12;
+    certParam.aliasFormat = DEFAULT_FORMAT;
+
+    /* step 1: install success, the huks key must exist */
+    uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+    struct CmBlob keyUri = { sizeof(uriBuf), uriBuf };
+    int32_t ret = CmInstallAppCertPro(&context, &certParam, &keyUri);
+    EXPECT_EQ(ret, CM_SUCCESS) << "AppCertInstallStoreFailRollbackTest001 install failed, retcode:" << ret;
+    EXPECT_TRUE(CmTestIsSignKeyExist(&context, &keyUri))
+        << "AppCertInstallStoreFailRollbackTest001 huks key must exist after install";
+
+    /* step 2: normal uninstall to restore clean state */
+    ret = CmRemoveAppCert(&context, &keyUri, CM_SYS_CREDENTIAL_STORE);
+    EXPECT_EQ(ret, CM_SUCCESS) << "AppCertInstallStoreFailRollbackTest001 uninstall failed, retcode:" << ret;
+    EXPECT_FALSE(CmTestIsSignKeyExist(&context, &keyUri))
+        << "AppCertInstallStoreFailRollbackTest001 huks key must be deleted after uninstall";
+
+    /* step 3: occupy the cert file path with a directory to make storing the cert file fail */
+    char uidPath[CERT_MAX_PATH_LEN] = { 0 };
+    ret = ConstructUidPath(&context, CM_SYS_CREDENTIAL_STORE, uidPath, sizeof(uidPath));
+    EXPECT_EQ(ret, CM_SUCCESS) << "AppCertInstallStoreFailRollbackTest001 get uid path failed, retcode:" << ret;
+    char certFilePath[CERT_MAX_PATH_LEN] = { 0 };
+    ASSERT_GE(snprintf_s(certFilePath, sizeof(certFilePath), sizeof(certFilePath) - 1, "%s/%s",
+        uidPath, uriBuf), 0);
+    ASSERT_TRUE(mkdir(certFilePath, S_IRWXU) == 0 || errno == EEXIST);
+
+    /* step 4: reinstall must fail on storing the cert file */
+    uint8_t uriBuf2[MAX_LEN_URI] = { 0 };
+    struct CmBlob keyUri2 = { sizeof(uriBuf2), uriBuf2 };
+    ret = CmInstallAppCertPro(&context, &certParam, &keyUri2);
+    EXPECT_EQ(ret, CMR_ERROR_WRITE_FILE_FAIL)
+        << "AppCertInstallStoreFailRollbackTest001 reinstall must fail, retcode:" << ret;
+
+    /* step 5: the huks key imported by the failed install must be rolled back */
+    EXPECT_FALSE(CmTestIsSignKeyExist(&context, &keyUri2))
+        << "AppCertInstallStoreFailRollbackTest001 huks key leaked after install failed";
+
+    /* cleanup: remove the placeholder and the directories created for this isolated context */
+    (void)rmdir(certFilePath);
+    (void)rmdir(uidPath);
+    char *lastSlash = strrchr(uidPath, '/');
+    if (lastSlash != nullptr) {
+        *lastSlash = '\0';
+        (void)rmdir(uidPath);
+    }
 }
 } // end of namespace
 

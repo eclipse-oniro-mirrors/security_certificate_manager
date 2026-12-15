@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2025 Huawei Device Co., Ltd.
+ * Copyright (c) 2023-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -488,8 +488,12 @@ int32_t CmBackupAllSaUserCerts(void)
         return CM_SUCCESS;
     }
 
-    /* Update all certificate files */
+    /* Update all certificate files: the traversal races the uninstall and
+     * the user/package-removed cleanup (both delete the visited uid dirs),
+     * so hold the user-cert store lock like every other store writer does */
+    CmAcquireUserCertStoreLock();
     ret = UpdateAllUserCerts();
+    CmReleaseUserCertStoreLock();
     if (ret != CM_SUCCESS) {
         CM_LOG_E("UpdateAllUserCerts failed");
         return ret;

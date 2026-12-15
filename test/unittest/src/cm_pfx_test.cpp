@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -516,6 +516,56 @@ HWTEST_F(CmPfxTest, CmPfxTest023, TestSize.Level0)
     struct CmBlob emptyPemBlob = { sizeof(emptyPem), emptyPem };
     int32_t ret = CmParseCertChainAndPrivKey(&emptyPemBlob, &g_appDerCertPrivKey, &pkey, &appCert, &x509Cert);
     EXPECT_TRUE(ret == CMR_ERROR_OPENSSL_FAIL || ret == CMR_ERROR_INVALID_CERT_FORMAT);
+    if (pkey != nullptr) {
+        EVP_PKEY_free(pkey);
+    }
+    if (x509Cert != nullptr) {
+        X509_free(x509Cert);
+    }
+}
+
+/**
+* @tc.name: CmPfxTest024
+* @tc.desc: Test CmParseCertChainAndPrivKey with PEM cert chain and PEM private key
+* @tc.type: CmParseCertChainAndPrivKey
+*/
+HWTEST_F(CmPfxTest, CmPfxTest024, TestSize.Level0)
+{
+    struct CmBlob certChain = { sizeof(g_rsa2048PEMCertChain), (uint8_t *)g_rsa2048PEMCertChain };
+    struct CmBlob privKey = { sizeof(g_rsa2048PEMPrivKey), (uint8_t *)g_rsa2048PEMPrivKey };
+    EVP_PKEY *pkey = nullptr;
+    X509 *x509Cert = nullptr;
+    struct AppCert appCert;
+    (void)memset_s(&appCert, sizeof(struct AppCert), 0, sizeof(struct AppCert));
+    int32_t ret = CmParseCertChainAndPrivKey(&certChain, &privKey, &pkey, &appCert, &x509Cert);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    /* the PEM branch of CmGetPemDerCertChain must push every cert of the chain */
+    EXPECT_EQ(appCert.certCount, 3u);
+    if (pkey != nullptr) {
+        EVP_PKEY_free(pkey);
+    }
+    if (x509Cert != nullptr) {
+        X509_free(x509Cert);
+    }
+}
+
+/**
+* @tc.name: CmPfxTest025
+* @tc.desc: Test CmParseCertChainAndPrivKey DER chain keeps the full cert count
+* @tc.type: CmParseCertChainAndPrivKey
+*/
+HWTEST_F(CmPfxTest, CmPfxTest025, TestSize.Level0)
+{
+    struct CmBlob privKey = { sizeof(g_rsa2048DERPrivKey), const_cast<uint8_t *>(g_rsa2048DERPrivKey) };
+    EVP_PKEY *pkey = nullptr;
+    X509 *x509Cert = nullptr;
+    struct AppCert appCert;
+    (void)memset_s(&appCert, sizeof(struct AppCert), 0, sizeof(struct AppCert));
+    int32_t ret = CmParseCertChainAndPrivKey(&g_appDerCertChain, &privKey, &pkey, &appCert, &x509Cert);
+    EXPECT_EQ(ret, CM_SUCCESS);
+    /* the DER branch of CmGetPemDerCertChain pushes every cert of the chain;
+     * g_rsa2048DERCertChain test data carries a single certificate */
+    EXPECT_EQ(appCert.certCount, 1u);
     if (pkey != nullptr) {
         EVP_PKEY_free(pkey);
     }

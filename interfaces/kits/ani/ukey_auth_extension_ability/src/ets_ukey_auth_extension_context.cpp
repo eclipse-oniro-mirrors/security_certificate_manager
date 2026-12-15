@@ -222,13 +222,13 @@ ani_object CreateEtsUkeyAuthExtensionContext(ani_env *env,
         CM_LOG_E("status: %d", status);
         return nullptr;
     }
-    std::unique_ptr<EtsUkeyAuthExtensionContext> etsContext =
-        std::make_unique<EtsUkeyAuthExtensionContext>(context);
+    auto etsContext = std::make_unique<EtsUkeyAuthExtensionContext>(context);
     if ((status = env->Object_New(cls, method, &contextObj,
-        reinterpret_cast<ani_long>(etsContext.release()))) != ANI_OK) {
+        reinterpret_cast<ani_long>(etsContext.get()))) != ANI_OK) {
         CM_LOG_E("status: %d", status);
         return nullptr;
     }
+    EtsUkeyAuthExtensionContext *rawContext = etsContext.release();
     std::array functions = {
         ani_native_function { "terminateSelfSync", nullptr,
             reinterpret_cast<ani_int *>(EtsUkeyAuthExtensionContext::TerminateSelfSync) },
@@ -238,6 +238,7 @@ ani_object CreateEtsUkeyAuthExtensionContext(ani_env *env,
     if ((status = env->Class_BindNativeMethods(cls, functions.data(), functions.size())) != ANI_OK
         && status != ANI_ALREADY_BINDED) {
         CM_LOG_E("BindNativeMethods status: %d", status);
+        delete rawContext;
         return nullptr;
     }
     if (!AttachEtsContextBaseAndRef(env, cls, contextObj, context)) {

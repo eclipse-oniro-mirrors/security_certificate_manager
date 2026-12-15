@@ -17,6 +17,7 @@
 #include "cm_mem.h"
 #include "cm_ani_utils.h"
 #include "cert_manager_api.h"
+#include "securec.h"
 
 namespace OHOS::Security::CertManager::Ani {
 CmUpdateImpl::CmUpdateImpl(ani_env *env, ani_arraybuffer aniHandle, ani_arraybuffer aniData)
@@ -63,6 +64,10 @@ int32_t CmUpdateImpl::UnpackResult()
 void CmUpdateImpl::OnFinish()
 {
     CM_FREE_BLOB(this->handle);
+    if (this->data.data != nullptr) {
+        (void)memset_s(this->data.data, this->data.size, 0, this->data.size);
+    }
+    CM_FREE_BLOB(this->data);
     return;
 }
 }
