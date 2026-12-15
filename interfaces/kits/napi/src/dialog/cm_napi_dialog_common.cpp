@@ -524,7 +524,8 @@ bool IsParamNull(napi_env env, napi_value obj)
     return false;
 }
 
-int32_t GetCallerLabelName(std::shared_ptr<CmUIExtensionRequestContext> asyncContext)
+int32_t GetCallerLabelNameFromContext(
+    const std::shared_ptr<CmUIExtensionRequestContext> &asyncContext)
 {
     if (asyncContext == nullptr || asyncContext->context == nullptr) {
         CM_LOG_E("invalid param");

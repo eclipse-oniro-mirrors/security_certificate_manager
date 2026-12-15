@@ -124,7 +124,7 @@ napi_value CMNapiOpenUninstallCertDialog(napi_env env, napi_callback_info info)
     }
 
     // get lable name
-    if (GetCallerLabelName(asyncContext) != CM_SUCCESS) {
+    if (GetCallerLabelNameFromContext(asyncContext) != CM_SUCCESS) {
         CM_LOG_E("get caller labelName faild");
         ThrowError(env, DIALOG_ERROR_GENERIC, "get caller labelName faild", &report);
         return nullptr;
