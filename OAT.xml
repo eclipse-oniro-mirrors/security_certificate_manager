@@ -70,6 +70,8 @@
             <filefilter name="binaryFileTypePolicyFilter" desc="Filters for binary file policies">
                 <filteritem type="filepath" name="config/systemCertificates/.*" desc="system certificate files"/>
                 <filteritem type="filepath" name="figures/zh-cn_certificate_manager_architecture.png" desc="self developed image"/>
+                <filteritem type="filepath" name="test/fuzz_test/cmappcert_fuzzer/corpus/.*" desc="fuzz test corpus seed files"/>
+                <filteritem type="filepath" name="test/fuzz_test/cminstallappcert_fuzzer/corpus/.*" desc="fuzz test corpus seed files"/>
             </filefilter>
         </filefilterlist>
     </oatconfig>
