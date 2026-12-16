@@ -32,6 +32,7 @@ ohos_shared_library("certmanager") {
   ]
 
   sources = [
+    "../common/src/cm_js_error_desc.cpp",
     "src/cm_napi.cpp",
     "src/cm_napi_common.cpp",
     "src/cm_napi_get_app_cert_info.cpp",
@@ -107,6 +108,7 @@ ohos_shared_library("certmanagerdialog") {
 
   sources = [
     "../common/src/cm_dialog_api_common.cpp",
+    "../common/src/cm_js_error_desc_dialog.cpp",
     "src/dialog/cm_napi_dialog.cpp",
     "src/dialog/cm_napi_dialog_common.cpp",
     "src/dialog/cm_napi_open_detail_dialog.cpp",

@@ -61,6 +61,7 @@ ohos_unittest("cm_sdk_test") {
     "unittest/src/cm_import_ukey_cert_test.cpp",
     "unittest/src/cm_init_test.cpp",
     "unittest/src/cm_is_authed_test.cpp",
+    "unittest/src/cm_js_error_desc_test.cpp",
     "unittest/src/cm_open_ukey_auth_dialog_ndk_test.cpp",
     "unittest/src/cm_pfx_test.cpp",
     "unittest/src/cm_pri_app_cert_test.cpp",
@@ -130,6 +131,14 @@ ohos_unittest("cm_sdk_test") {
     # this binary: the real-IPC suites must keep binding CmXxx to
     # cert_manager_sdk.z.so, i.e. to the shipped library
     "${cert_manager_root_dir}/interfaces/innerkits/cert_manager_standard/source/cert_manager_uri_list.c",
+
+    # JS error-description lookup TUs for the cm_js_error_desc_test.cpp
+    # suite, compiled directly into this binary like the cloud and ANI TUs
+    # above: pure table lookups with no napi or IPC dependencies, so the
+    # very tables linked into the production .so targets are exercised
+    # here
+    "${cert_manager_root_dir}/interfaces/kits/common/src/cm_js_error_desc.cpp",
+    "${cert_manager_root_dir}/interfaces/kits/common/src/cm_js_error_desc_dialog.cpp",
   ]
 
   include_dirs = [
