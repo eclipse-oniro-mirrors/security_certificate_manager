@@ -128,7 +128,7 @@ constexpr int32_t DIALOG_DEFAULT_INDEX = 5;
 
 CmMetricsReport::CmMetricsReport(const std::string &interfaceName,
     CmMetricsKind kind)
-    : kind_(kind)
+    : interfaceName_(interfaceName), kind_(kind)
 {
     const char *prefix = (kind == CmMetricsKind::DIALOG) ? K_PREFIX_DIALOG : K_PREFIX_NON_DIALOG;
     keyPrefix_ = std::string(prefix) + interfaceName;
@@ -193,5 +193,10 @@ int64_t CmMetricsReport::GetElapsedMs() const
 #else
     return 0;
 #endif
+}
+
+const std::string &CmMetricsReport::GetInterfaceName() const
+{
+    return interfaceName_;
 }
 } // namespace OHOS::Security::CertManager
