@@ -205,8 +205,7 @@ TEST(CmJsErrorDescTest, MainInterfaceSpecificDescriptionForEachOverride)
     for (const auto &entry : MAIN_INTERFACE_DESCRIPTIONS) {
         const char *description = OHOS::Security::CertManager::GetThrownJsErrorDescription(
             entry.interfaceName, entry.code, THROWN_MESSAGE);
-        EXPECT_STREQ(description, entry.description)
-            << entry.interfaceName << ", code " << entry.code;
+        EXPECT_STREQ(description, entry.description) << entry.interfaceName << ", code " << entry.code;
     }
 }
 
@@ -252,8 +251,7 @@ TEST(CmJsErrorDescTest, DialogInterfaceSpecificDescriptionForEachOverride)
     for (const auto &entry : DIALOG_INTERFACE_DESCRIPTIONS) {
         const char *description = OHOS::Security::CertManager::GetThrownDialogJsErrorDescription(
             entry.interfaceName, entry.code, THROWN_MESSAGE);
-        EXPECT_STREQ(description, entry.description)
-            << entry.interfaceName << ", code " << entry.code;
+        EXPECT_STREQ(description, entry.description) << entry.interfaceName << ", code " << entry.code;
     }
 }
 
