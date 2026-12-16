@@ -157,10 +157,10 @@ void CmMetricsReport::Finish([[maybe_unused]] int32_t errorCode)
         // all converge here with the JS-side error code right before the
         // error surfaces to JS. Paths without a metrics report (parameter
         // validation before one exists) log at their throw sites instead.
-        const char *errorDescription = (kind_ == CmMetricsKind::DIALOG)
-            ? GetThrownDialogJsErrorDescription(interfaceName_.c_str(), errorCode,
-                CM_UNDOCUMENTED_JS_ERROR_DESCRIPTION)
-            : GetThrownJsErrorDescription(interfaceName_.c_str(), errorCode,
+        const char *errorDescription = (kind_ == CmMetricsKind::DIALOG) ?
+            GetThrownDialogJsErrorDescription(interfaceName_.c_str(), errorCode,
+                CM_UNDOCUMENTED_JS_ERROR_DESCRIPTION) :
+            GetThrownJsErrorDescription(interfaceName_.c_str(), errorCode,
                 CM_UNDOCUMENTED_JS_ERROR_DESCRIPTION);
         CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s",
             interfaceName_.c_str(), errorCode, errorDescription);
