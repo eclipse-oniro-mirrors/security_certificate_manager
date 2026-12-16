@@ -149,38 +149,20 @@ const char *FindJsErrorDescription(const char *interfaceName, int32_t code)
 // Description logged right before an error is thrown to JS: the @throws text
 // documented for the calling interface and code, falling back to the shared text
 // of the code and finally to the message that is actually thrown.
-const char *GetThrownJsErrorDescription(
-    const CmMetricsReport *metricsReport,
-    int32_t errorCode, const char *errMsg, const char *&interfaceName)
+const char *GetThrownJsErrorDescription(const char *interfaceName, int32_t errorCode,
+    const char *errMsg)
 {
-    interfaceName = "unknown";
     const char *description = nullptr;
-    if (metricsReport != nullptr) {
-        interfaceName = metricsReport->GetInterfaceName().c_str();
+    if (interfaceName != nullptr) {
         description = FindJsErrorDescription(interfaceName, errorCode);
     }
     if (description == nullptr) {
         description = FindJsErrorDescription(nullptr, errorCode);
     }
     if (description == nullptr) {
-        description = errMsg;
+        description = (errMsg != nullptr) ? errMsg : CM_UNDOCUMENTED_JS_ERROR_DESCRIPTION;
     }
     return description;
-}
-namespace {
-/* no thrown message is available at the finish point; undocumented codes
- * fall back to this placeholder */
-constexpr const char *UNDOCUMENTED_DESCRIPTION = "no @throws description documented for this code";
-} // namespace
-
-const char *GetFinishedJsErrorDescription(const CmMetricsReport &report, int32_t errorCode)
-{
-    const char *interfaceName = nullptr;
-    if (report.GetKind() == CmMetricsKind::DIALOG) {
-        return GetThrownDialogJsErrorDescription(&report, errorCode, UNDOCUMENTED_DESCRIPTION,
-            interfaceName);
-    }
-    return GetThrownJsErrorDescription(&report, errorCode, UNDOCUMENTED_DESCRIPTION, interfaceName);
 }
 
 } // namespace OHOS::Security::CertManager

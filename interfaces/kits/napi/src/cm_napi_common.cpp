@@ -459,11 +459,9 @@ napi_value GenerateBusinessError(napi_env env, int32_t errorCode,
     // the unified finish-time error log is emitted here instead;
     // report-carrying paths log in Finish, keeping NAPI and ANI identical.
     if (metricsReport == nullptr) {
-        const char *interfaceName = nullptr;
-        const char *errorDescription = GetThrownJsErrorDescription(nullptr, outCode, errorMsg,
-            interfaceName);
+        const char *errorDescription = GetThrownJsErrorDescription(nullptr, outCode, errorMsg);
         CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s, nativeErrorCode: %d",
-            interfaceName, outCode, errorDescription, errorCode);
+            "unknown", outCode, errorDescription, errorCode);
     }
     NAPI_CALL(env, napi_create_int32(env, outCode, &code));
 
@@ -490,10 +488,8 @@ void ThrowError(napi_env env, int32_t errorCode, std::string errMsg,
     // the unified finish-time error log is emitted here instead;
     // report-carrying paths log in Finish, keeping NAPI and ANI identical.
     if (metricsReport == nullptr) {
-        const char *interfaceName = nullptr;
-        const char *errorDescription = GetThrownJsErrorDescription(nullptr, errorCode, errMsg.c_str(),
-            interfaceName);
-        CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s", interfaceName, errorCode,
+        const char *errorDescription = GetThrownJsErrorDescription(nullptr, errorCode, errMsg.c_str());
+        CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s", "unknown", errorCode,
             errorDescription);
     }
     napi_value paramsError = nullptr;

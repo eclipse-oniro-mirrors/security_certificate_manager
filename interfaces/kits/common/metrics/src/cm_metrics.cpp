@@ -157,8 +157,13 @@ void CmMetricsReport::Finish([[maybe_unused]] int32_t errorCode)
         // all converge here with the JS-side error code right before the
         // error surfaces to JS. Paths without a metrics report (parameter
         // validation before one exists) log at their throw sites instead.
+        const char *errorDescription = (kind_ == CmMetricsKind::DIALOG)
+            ? GetThrownDialogJsErrorDescription(interfaceName_.c_str(), errorCode,
+                CM_UNDOCUMENTED_JS_ERROR_DESCRIPTION)
+            : GetThrownJsErrorDescription(interfaceName_.c_str(), errorCode,
+                CM_UNDOCUMENTED_JS_ERROR_DESCRIPTION);
         CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s",
-            interfaceName_.c_str(), errorCode, GetFinishedJsErrorDescription(*this, errorCode));
+            interfaceName_.c_str(), errorCode, errorDescription);
     }
     if (!started_) {
         /**
@@ -210,8 +215,4 @@ const std::string &CmMetricsReport::GetInterfaceName() const
     return interfaceName_;
 }
 
-CmMetricsKind CmMetricsReport::GetKind() const
-{
-    return kind_;
-}
 } // namespace OHOS::Security::CertManager

@@ -139,21 +139,18 @@ const char *FindJsErrorDescription(const char *interfaceName, int32_t code)
 // Description logged right before an error is thrown to JS: the @throws text
 // documented for the calling interface and code, falling back to the shared text
 // of the code and finally to the message that is actually thrown.
-const char *GetThrownDialogJsErrorDescription(
-    const CmMetricsReport *metricsReport,
-    int32_t errorCode, const char *errMsg, const char *&interfaceName)
+const char *GetThrownDialogJsErrorDescription(const char *interfaceName, int32_t errorCode,
+    const char *errMsg)
 {
-    interfaceName = "unknown";
     const char *description = nullptr;
-    if (metricsReport != nullptr) {
-        interfaceName = metricsReport->GetInterfaceName().c_str();
+    if (interfaceName != nullptr) {
         description = FindJsErrorDescription(interfaceName, errorCode);
     }
     if (description == nullptr) {
         description = FindJsErrorDescription(nullptr, errorCode);
     }
     if (description == nullptr) {
-        description = errMsg;
+        description = (errMsg != nullptr) ? errMsg : CM_UNDOCUMENTED_JS_ERROR_DESCRIPTION;
     }
     return description;
 }

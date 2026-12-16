@@ -76,13 +76,6 @@ public:
      */
     const std::string &GetInterfaceName() const;
 
-    /**
-     * @brief Kind of the interface this report was created for; selects the
-     *        histogram-key prefix and the d.ts table the finish-time error
-     *        description is resolved from.
-     */
-    CmMetricsKind GetKind() const;
-
 private:
     /**
      * Histogram-key prefix resolved once at construction: `<kind-prefix><interfaceName>`,
