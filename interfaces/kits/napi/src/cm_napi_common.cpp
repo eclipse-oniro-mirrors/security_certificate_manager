@@ -455,10 +455,16 @@ napi_value GenerateBusinessError(napi_env env, int32_t errorCode,
 
     napi_value code = nullptr;
     int32_t outCode = TranformErrorCode(errorCode);
-    const char *interfaceName = nullptr;
-    const char *errorDescription = GetThrownJsErrorDescription(metricsReport, outCode, errorMsg, interfaceName);
-    CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s, nativeErrorCode: %d",
-        interfaceName, outCode, errorDescription, errorCode);
+    // Paths without a metrics report never reach CmMetricsReport::Finish, so
+    // the unified finish-time error log is emitted here instead;
+    // report-carrying paths log in Finish, keeping NAPI and ANI identical.
+    if (metricsReport == nullptr) {
+        const char *interfaceName = nullptr;
+        const char *errorDescription = GetThrownJsErrorDescription(nullptr, outCode, errorMsg,
+            interfaceName);
+        CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s, nativeErrorCode: %d",
+            interfaceName, outCode, errorDescription, errorCode);
+    }
     NAPI_CALL(env, napi_create_int32(env, outCode, &code));
 
     napi_value message = nullptr;
@@ -480,10 +486,16 @@ napi_value GenerateBusinessError(napi_env env, int32_t errorCode,
 void ThrowError(napi_env env, int32_t errorCode, std::string errMsg,
     OHOS::Security::CertManager::CmMetricsReport *metricsReport)
 {
-    const char *interfaceName = nullptr;
-    const char *errorDescription = GetThrownJsErrorDescription(metricsReport, errorCode, errMsg.c_str(),
-        interfaceName);
-    CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s", interfaceName, errorCode, errorDescription);
+    // Paths without a metrics report never reach CmMetricsReport::Finish, so
+    // the unified finish-time error log is emitted here instead;
+    // report-carrying paths log in Finish, keeping NAPI and ANI identical.
+    if (metricsReport == nullptr) {
+        const char *interfaceName = nullptr;
+        const char *errorDescription = GetThrownJsErrorDescription(nullptr, errorCode, errMsg.c_str(),
+            interfaceName);
+        CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s", interfaceName, errorCode,
+            errorDescription);
+    }
     napi_value paramsError = nullptr;
     napi_value code = nullptr;
     napi_value message = nullptr;

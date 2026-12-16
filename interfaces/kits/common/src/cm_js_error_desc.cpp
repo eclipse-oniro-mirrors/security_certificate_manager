@@ -167,4 +167,20 @@ const char *GetThrownJsErrorDescription(
     }
     return description;
 }
+namespace {
+/* no thrown message is available at the finish point; undocumented codes
+ * fall back to this placeholder */
+constexpr const char *UNDOCUMENTED_DESCRIPTION = "no @throws description documented for this code";
+} // namespace
+
+const char *GetFinishedJsErrorDescription(const CmMetricsReport &report, int32_t errorCode)
+{
+    const char *interfaceName = nullptr;
+    if (report.GetKind() == CmMetricsKind::DIALOG) {
+        return GetThrownDialogJsErrorDescription(&report, errorCode, UNDOCUMENTED_DESCRIPTION,
+            interfaceName);
+    }
+    return GetThrownJsErrorDescription(&report, errorCode, UNDOCUMENTED_DESCRIPTION, interfaceName);
+}
+
 } // namespace OHOS::Security::CertManager

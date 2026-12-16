@@ -72,9 +72,16 @@ public:
 
     /**
      * @brief Name of the JS interface this report was created for; used by the
-     *        NAPI error paths to attribute error logs to the calling interface.
+     *        error paths to attribute error logs to the calling interface.
      */
     const std::string &GetInterfaceName() const;
+
+    /**
+     * @brief Kind of the interface this report was created for; selects the
+     *        histogram-key prefix and the d.ts table the finish-time error
+     *        description is resolved from.
+     */
+    CmMetricsKind GetKind() const;
 
 private:
     /**
@@ -85,7 +92,7 @@ private:
     std::string interfaceName_;
     std::string keyPrefix_;
 
-    [[maybe_unused]] CmMetricsKind kind_ = CmMetricsKind::NON_DIALOG;
+    CmMetricsKind kind_ = CmMetricsKind::NON_DIALOG;
     std::chrono::steady_clock::time_point startTime_;
     bool started_ = false;
     bool finished_ = false;

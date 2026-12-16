@@ -30,17 +30,32 @@ ohos_static_library("libcm_metrics_static") {
     ubsan = true
   }
 
-  include_dirs = [ "include" ]
+  include_dirs = [
+    "include",
+    "../include",
+    "${cert_manager_root_dir}/frameworks/cert_manager_standard/main/common/include",
+    "${cert_manager_root_dir}/interfaces/innerkits/cert_manager_standard/main/include",
+  ]
 
   public_configs = [
     ":cm_metrics_config"
   ]
 
-  sources = [ "src/cm_metrics.cpp" ]
+  sources = [
+    "src/cm_metrics.cpp",
+
+    # @throws description tables; compiled into this library so that
+    # CmMetricsReport::Finish resolves the unified error log for every
+    # consumer (NAPI, ANI and the unit tests) from a single place
+    "../src/cm_js_error_desc.cpp",
+    "../src/cm_js_error_desc_dialog.cpp",
+  ]
 
   external_deps = [
     "hilog:libhilog"
   ]
+
+  deps = [ "${cert_manager_root_dir}/frameworks/cert_manager_standard/main/os_dependency:libcert_manager_log_mem_static" ]
 
   cflags_cc = [
     "-Wall",

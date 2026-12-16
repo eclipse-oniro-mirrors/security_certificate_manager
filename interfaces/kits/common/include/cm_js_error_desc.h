@@ -51,6 +51,16 @@ const char *GetThrownJsErrorDescription(const CmMetricsReport *metricsReport,
 const char *GetThrownDialogJsErrorDescription(const CmMetricsReport *metricsReport,
     int32_t errorCode, const char *errMsg, const char *&interfaceName);
 
+/**
+ * @brief Resolve the error description for the unified finish-time error
+ *        log: the @throws text documented for the report's interface and
+ *        code in the d.ts selected by the report's kind, falling back to
+ *        the code's shared text and finally to a fixed placeholder (no thrown
+ *        message is available at the finish point).
+ * @return Description to log; never nullptr.
+ */
+const char *GetFinishedJsErrorDescription(const CmMetricsReport &report, int32_t errorCode);
+
 } // namespace OHOS::Security::CertManager
 
 #endif // CM_JS_ERROR_DESC_H

@@ -318,3 +318,108 @@ TEST(CmJsErrorDescTest, MetricsReportExposesInterfaceName)
     OHOS::Security::CertManager::CmMetricsReport report("init");
     EXPECT_STREQ(report.GetInterfaceName().c_str(), "init");
 }
+/* the finish point resolves the description the same way the throw sites do:
+ * every interface-specific override, for both d.ts tables, selected by the
+ * kind carried by the report */
+TEST(CmJsErrorDescTest, GetFinishedJsErrorDescriptionForEachOverride)
+{
+    for (const auto &entry : MAIN_INTERFACE_DESCRIPTIONS) {
+        OHOS::Security::CertManager::CmMetricsReport report(entry.interfaceName);
+        EXPECT_STREQ(OHOS::Security::CertManager::GetFinishedJsErrorDescription(report, entry.code),
+            entry.description) << entry.interfaceName << ", code " << entry.code;
+    }
+    for (const auto &entry : DIALOG_INTERFACE_DESCRIPTIONS) {
+        OHOS::Security::CertManager::CmMetricsReport report(entry.interfaceName,
+            OHOS::Security::CertManager::CmMetricsKind::DIALOG);
+        EXPECT_STREQ(OHOS::Security::CertManager::GetFinishedJsErrorDescription(report, entry.code),
+            entry.description) << entry.interfaceName << ", code " << entry.code;
+    }
+}
+
+/* shared-text codes also resolve per kind, through the report interface name
+ * when it has no override entry */
+TEST(CmJsErrorDescTest, GetFinishedJsErrorDescriptionSharedTextPerKind)
+{
+    for (const auto &entry : MAIN_SHARED_DESCRIPTIONS) {
+        OHOS::Security::CertManager::CmMetricsReport report("sharedTextProbe");
+        EXPECT_STREQ(OHOS::Security::CertManager::GetFinishedJsErrorDescription(report, entry.code),
+            entry.description) << "code " << entry.code;
+    }
+    for (const auto &entry : DIALOG_SHARED_DESCRIPTIONS) {
+        OHOS::Security::CertManager::CmMetricsReport report("sharedTextProbe",
+            OHOS::Security::CertManager::CmMetricsKind::DIALOG);
+        EXPECT_STREQ(OHOS::Security::CertManager::GetFinishedJsErrorDescription(report, entry.code),
+            entry.description) << "code " << entry.code;
+    }
+}
+
+/* kind dispatch: the same interface name and code resolve against different
+ * d.ts tables depending only on the report kind (__PROBE_A__ is documented
+ * only by the dialog d.ts; __PROBE_B__ only by the main one) */
+TEST(CmJsErrorDescTest, GetFinishedJsErrorDescriptionDispatchesByKind)
+{
+    OHOS::Security::CertManager::CmMetricsReport dialogReport("openAuthorizeDialog",
+        OHOS::Security::CertManager::CmMetricsKind::DIALOG);
+    EXPECT_STREQ(OHOS::Security::CertManager::GetFinishedJsErrorDescription(dialogReport, 401),
+        "Parameter error. Possible causes: 1. A mandatory parameter is left unspecified; 2. Incorrect parameter "
+        "type; 3. Parameter verification failed.");
+    OHOS::Security::CertManager::CmMetricsReport mainReport("openAuthorizeDialog");
+    EXPECT_STREQ(OHOS::Security::CertManager::GetFinishedJsErrorDescription(mainReport, 401),
+        "Parameter error. Possible causes: 1. Mandatory parameters are left unspecified; 2. Incorrect parameter "
+        "types; 3. Parameter verification failed.");
+
+    OHOS::Security::CertManager::CmMetricsReport mainReportB("getAuthorizedAppList");
+    EXPECT_STREQ(OHOS::Security::CertManager::GetFinishedJsErrorDescription(mainReportB, 401),
+        "Parameter error. Possible causes: The URI is null or the URI format is wrong.");
+    OHOS::Security::CertManager::CmMetricsReport dialogReportB("getAuthorizedAppList",
+        OHOS::Security::CertManager::CmMetricsKind::DIALOG);
+    EXPECT_STREQ(OHOS::Security::CertManager::GetFinishedJsErrorDescription(dialogReportB, 401),
+        "Parameter error. Possible causes: 1. Mandatory parameters are left unspecified; 2. Incorrect parameter "
+        "types; 3. Parameter verification failed.");
+}
+
+/* undocumented codes fall back to the fixed placeholder, for both kinds */
+TEST(CmJsErrorDescTest, GetFinishedJsErrorDescriptionUndocumentedFallsBackToPlaceholder)
+{
+    OHOS::Security::CertManager::CmMetricsReport report("init");
+    EXPECT_STREQ(OHOS::Security::CertManager::GetFinishedJsErrorDescription(report, UNDOCUMENTED_JS_CODE),
+        "no @throws description documented for this code");
+    OHOS::Security::CertManager::CmMetricsReport dialogReport("openAuthorizeDialog",
+        OHOS::Security::CertManager::CmMetricsKind::DIALOG);
+    EXPECT_STREQ(OHOS::Security::CertManager::GetFinishedJsErrorDescription(dialogReport, UNDOCUMENTED_JS_CODE),
+        "no @throws description documented for this code");
+}
+
+/* the report kind selects the histogram prefix and the description table */
+TEST(CmJsErrorDescTest, MetricsReportExposesKind)
+{
+    EXPECT_EQ(OHOS::Security::CertManager::CmMetricsReport("init").GetKind(),
+        OHOS::Security::CertManager::CmMetricsKind::NON_DIALOG);
+    EXPECT_EQ(OHOS::Security::CertManager::CmMetricsReport("openAuthorizeDialog",
+        OHOS::Security::CertManager::CmMetricsKind::DIALOG).GetKind(),
+        OHOS::Security::CertManager::CmMetricsKind::DIALOG);
+}
+
+/* CmMetricsReport::Finish drives the unified error log: the error branch
+ * (single log via the finished_ guard), the success no-log branch, the
+ * double-finish no-op and the defensive auto-start path; log output itself
+ * goes through CmLog and is not asserted here */
+TEST(CmJsErrorDescTest, MetricsFinishDrivesUnifiedErrorLog)
+{
+    OHOS::Security::CertManager::CmMetricsReport report("init");
+    report.Start();
+    report.Finish(17500002); /* error: unified log emitted once */
+    report.Finish(17500002); /* double finish: no-op */
+
+    OHOS::Security::CertManager::CmMetricsReport success("init");
+    success.Start();
+    success.Finish(0); /* success: no error log */
+
+    OHOS::Security::CertManager::CmMetricsReport unstarted("init");
+    unstarted.Finish(17500002); /* defensive auto-start path */
+
+    OHOS::Security::CertManager::CmMetricsReport restarted("init");
+    restarted.Start();
+    restarted.Start(); /* idempotent second start: no-op */
+    SUCCEED();
+}

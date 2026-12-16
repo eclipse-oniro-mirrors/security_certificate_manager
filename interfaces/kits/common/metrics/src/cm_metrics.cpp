@@ -14,6 +14,8 @@
  */
 
 #include "cm_metrics.h"
+#include "cm_js_error_desc.h"
+#include "cm_log.h"
 
 #include <algorithm>
 #include <vector>
@@ -150,6 +152,14 @@ void CmMetricsReport::Finish([[maybe_unused]] int32_t errorCode)
     if (finished_) {
         return;  // Double-Finish: idempotent, no-op.
     }
+    if (errorCode != CM_SUCCESS) {
+        // Unified error log for every JS interface, NAPI and ANI alike: they
+        // all converge here with the JS-side error code right before the
+        // error surfaces to JS. Paths without a metrics report (parameter
+        // validation before one exists) log at their throw sites instead.
+        CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s",
+            interfaceName_.c_str(), errorCode, GetFinishedJsErrorDescription(*this, errorCode));
+    }
     if (!started_) {
         /**
          * Defensive path: caller forgot to call Start(). Auto-Start here so the
@@ -198,5 +208,10 @@ int64_t CmMetricsReport::GetElapsedMs() const
 const std::string &CmMetricsReport::GetInterfaceName() const
 {
     return interfaceName_;
+}
+
+CmMetricsKind CmMetricsReport::GetKind() const
+{
+    return kind_;
 }
 } // namespace OHOS::Security::CertManager
