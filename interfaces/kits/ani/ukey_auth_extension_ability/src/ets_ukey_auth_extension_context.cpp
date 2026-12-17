@@ -156,8 +156,11 @@ bool EtsUkeyAuthExtensionContext::BindNativePtrCleaner(ani_env *env)
 
 void EtsUkeyAuthExtensionContext::Clean(ani_env *env, ani_object object)
 {
+    /* receiver is the Cleaner instance registered by the ETS context constructor;
+     * the native pointer lives in the Cleaner's own targetPtr field
+     * (@ohos.security.UkeyAuthExtensionContext.ats) */
     ani_long ptr = 0;
-    if (ANI_OK != env->Object_GetFieldByName_Long(object, "nativeExtensionContext", &ptr)) {
+    if (ANI_OK != env->Object_GetFieldByName_Long(object, "targetPtr", &ptr)) {
         return;
     }
 
@@ -223,12 +226,17 @@ ani_object CreateEtsUkeyAuthExtensionContext(ani_env *env,
         return nullptr;
     }
     auto etsContext = std::make_unique<EtsUkeyAuthExtensionContext>(context);
+    /* if Object_New fails, the ctor never completed and no Cleaner is
+     * registered, so the unique_ptr frees the pointer on this path only */
     if ((status = env->Object_New(cls, method, &contextObj,
         reinterpret_cast<ani_long>(etsContext.get()))) != ANI_OK) {
         CM_LOG_E("status: %d", status);
         return nullptr;
     }
-    EtsUkeyAuthExtensionContext *rawContext = etsContext.release();
+    /* ctor stored the pointer and registered the Cleaner: hand over
+     * ownership, the Cleaner is the sole deleter (upstream
+     * CreateEtsUIExtensionContext pattern) */
+    etsContext.release();
     std::array functions = {
         ani_native_function { "terminateSelfSync", nullptr,
             reinterpret_cast<ani_int *>(EtsUkeyAuthExtensionContext::TerminateSelfSync) },
@@ -238,7 +246,6 @@ ani_object CreateEtsUkeyAuthExtensionContext(ani_env *env,
     if ((status = env->Class_BindNativeMethods(cls, functions.data(), functions.size())) != ANI_OK
         && status != ANI_ALREADY_BINDED) {
         CM_LOG_E("BindNativeMethods status: %d", status);
-        delete rawContext;
         return nullptr;
     }
     if (!AttachEtsContextBaseAndRef(env, cls, contextObj, context)) {

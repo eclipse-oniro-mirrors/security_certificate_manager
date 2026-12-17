@@ -26,7 +26,13 @@ int32_t UnpackCertUriList(struct CertUriList *certUriList, uint8_t *inData, uint
         return CMR_ERROR_INVALID_ARGUMENT;
     }
     uint8_t *data = inData;
-    uint32_t certCount = *(uint32_t *)data;
+    uint32_t certCount = 0;
+    /* the reply buffer is byte-aligned IPC data: read the count field with
+     * memcpy to avoid unaligned access and type punning on a uint32_t* cast */
+    if (memcpy_s(&certCount, sizeof(certCount), data, sizeof(certCount)) != EOK) {
+        CM_LOG_E("memory copy failed");
+        return CMR_ERROR_MEM_OPERATION_COPY;
+    }
     if (certCount > (dataSize - sizeof(uint32_t)) / MAX_LEN_URI) {
         CM_LOG_E("buffer size too small");
         return CMR_ERROR_BUFFER_TOO_SMALL;

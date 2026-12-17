@@ -15,6 +15,7 @@
 
 #include <gtest/gtest.h>
 #include <cerrno>
+#include <memory>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -30,6 +31,8 @@
 #include "cert_manager_auth_mgr.h"
 #include "cm_test_common.h"
 #include "cm_cert_property_rdb.h"
+#include "cm_rdb_config.h"
+#include "cm_rdb_data_manager.h"
 #include "cert_manager.h"
 #include "cert_manager_app_cert_process.h"
 #include "cert_manager_key_operation.h"
@@ -42,6 +45,8 @@
 using namespace testing::ext;
 using namespace CertmanagerTest;
 using namespace OHOS::Security::AccessToken;
+using OHOS::Security::CertManager::CmRdbDataManager;
+using OHOS::Security::CertManager::RdbConfig;
 namespace {
 static uint32_t g_selfTokenId = 0;
 static MockHapToken* g_MockHap = nullptr;
@@ -77,7 +82,7 @@ static const struct CmBlob g_appCert = { sizeof(g_rsa2048P12CertInfo), const_cas
 static const struct CmBlob g_eccAppCert = { sizeof(g_eccP256P12CertInfo), const_cast<uint8_t *>(g_eccP256P12CertInfo) };
 static const struct CmBlob g_appCertPwd = { sizeof(g_certPwd), const_cast<uint8_t *>(g_certPwd) };
 
-static const uint8_t g_p12AbnormalCertinfo[] = {
+static const uint8_t P12_ABNORMAL_CERTINFO[] = {
     0x30, 0x82, 0x0b, 0xc1, 0x02, 0x01, 0x03, 0x30, 0x82, 0x0b, 0x87, 0x06, 0x09, 0x2a, 0x86, 0x48,
     0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0xa0, 0x82, 0x0b, 0x78, 0x04, 0x82, 0x0b, 0x74, 0x30, 0x82,
     0x0b, 0x70, 0x30, 0x82, 0x06, 0x27, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07,
@@ -103,6 +108,166 @@ static const uint8_t g_p12AbnormalCertinfo[] = {
 
 constexpr uint32_t TEST_ROLLBACK_USER_ID = 100;
 constexpr uint32_t TEST_ROLLBACK_UID = 55500137;
+constexpr uint32_t TEST_RDB_ROLLBACK_UID = 55500138;
+
+static constexpr char CM_TEST_INSERT_BLOCK_TRIGGER[] = "cm_test_block_cert_property_insert";
+
+/* Blocks cert_property inserts through a TEMP trigger so the install fails
+ * exactly at RdbInsertCertProperty and its rollback branch runs. relational_
+ * store rejects raw BEGIN/COMMIT/ROLLBACK through ExecuteSql (SqliteUtils::
+ * IsSpecial -> E_NOT_SUPPORT), and in this process the engine shares the one
+ * cached RdbStore whose writer pool holds exactly one connection, so the TEMP
+ * trigger created on that connection also fires for the engine's own INSERT
+ * (INSERT OR REPLACE included), while the level query (SELECT) inside the
+ * install flow still succeeds. Being TEMP, the trigger lives only inside
+ * this connection's temp schema: the guard drops it on scope exit and even
+ * a hard crash leaves no schema residue in cert_manager.db. */
+class RdbInsertBlockGuard {
+public:
+    explicit RdbInsertBlockGuard(const std::shared_ptr<CmRdbDataManager> &mgr) : mgr_(mgr)
+    {
+        const std::string dropSql = std::string("DROP TRIGGER IF EXISTS ") + CM_TEST_INSERT_BLOCK_TRIGGER;
+        (void)mgr_->ExecuteSql(dropSql, {});
+        const std::string createSql = std::string("CREATE TEMP TRIGGER ") + CM_TEST_INSERT_BLOCK_TRIGGER +
+            " BEFORE INSERT ON " + CERT_PROPERTY_TABLE_NAME +
+            " BEGIN SELECT RAISE(ABORT, 'cm test block insert'); END;";
+        blocked_ = mgr_->ExecuteSql(createSql, {});
+    }
+
+    ~RdbInsertBlockGuard()
+    {
+        if (blocked_) {
+            const std::string dropSql = std::string("DROP TRIGGER IF EXISTS ") + CM_TEST_INSERT_BLOCK_TRIGGER;
+            (void)mgr_->ExecuteSql(dropSql, {});
+        }
+    }
+
+    bool IsBlocked() const
+    {
+        return blocked_;
+    }
+
+    RdbInsertBlockGuard(const RdbInsertBlockGuard &) = delete;
+    RdbInsertBlockGuard &operator=(const RdbInsertBlockGuard &) = delete;
+
+private:
+    std::shared_ptr<CmRdbDataManager> mgr_;
+    bool blocked_ = false;
+};
+
+/* Removes the root-owned residue a rollback test leaves when an ASSERT aborts
+ * it midway: a credential still installed (whose engine rollback never ran,
+ * leaking the imported huks key), the placeholder directory occupying the
+ * cert file path, and the isolated uid/user directories created by the
+ * install flow. rmdir only removes empty directories, so other owners' data
+ * is never touched. */
+class RollbackResidueGuard {
+public:
+    RollbackResidueGuard(const struct CmContext &context, uint32_t store) : context_(context), store_(store) {}
+
+    void TrackCertFilePath(const char *path)
+    {
+        if (path != nullptr) {
+            certFilePath_ = path;
+        }
+    }
+
+    void TrackUidPath(const char *path)
+    {
+        if (path != nullptr) {
+            uidPath_ = path;
+        }
+    }
+
+    void TrackKeyUri(const struct CmBlob &keyUri)
+    {
+        if (keyUri.data == nullptr || keyUri.size == 0) {
+            return;
+        }
+        const char *uri = reinterpret_cast<const char *>(keyUri.data);
+        uri_ = std::string(uri, strnlen(uri, keyUri.size));
+    }
+
+    ~RollbackResidueGuard()
+    {
+        if (!uri_.empty()) {
+            struct CmBlob keyUri = { static_cast<uint32_t>(uri_.length() + 1),
+                reinterpret_cast<uint8_t *>(const_cast<char *>(uri_.c_str())) };
+            (void)CmRemoveAppCert(&context_, &keyUri, store_); /* best-effort: no key leak when aborted early */
+        }
+        if (!certFilePath_.empty()) {
+            (void)rmdir(certFilePath_.c_str());
+        }
+        if (!uidPath_.empty()) {
+            (void)rmdir(uidPath_.c_str());
+            std::string userPath = uidPath_;
+            std::string::size_type lastSlash = userPath.find_last_of('/');
+            if (lastSlash != std::string::npos) {
+                userPath.resize(lastSlash);
+                (void)rmdir(userPath.c_str());
+            }
+        }
+    }
+
+    RollbackResidueGuard(const RollbackResidueGuard &) = delete;
+    RollbackResidueGuard &operator=(const RollbackResidueGuard &) = delete;
+
+private:
+    struct CmContext context_;
+    uint32_t store_;
+    std::string uri_;
+    std::string certFilePath_;
+    std::string uidPath_;
+};
+
+/* isolated per-test identity for the rollback tests: a dedicated uid keeps
+ * the cert file directory away from the shared suite fixtures */
+static struct CmContext MakeRollbackContext(uint32_t uid)
+{
+    struct CmContext context = { 0 };
+    context.userId = TEST_ROLLBACK_USER_ID;
+    context.uid = uid;
+    const char *pkgName = "cm_sdk_test";
+    (void)memcpy_s(context.packageName, sizeof(context.packageName), pkgName, strlen(pkgName));
+    return context;
+}
+
+/* rmdir-only-empty sweep of the isolated rollback-test uid directories (and
+ * their user directory) that a crashed previous run may have left root-owned
+ * under the service storage: mirrors CleanupRdbResidue for the cert file
+ * tree, keeping the first-touch order harmless for the on-demand SA. */
+static void CleanupRollbackCertDirResidue(void)
+{
+    const uint32_t residueUids[] = { TEST_ROLLBACK_UID, TEST_RDB_ROLLBACK_UID };
+    for (uint32_t uid : residueUids) {
+        struct CmContext context = MakeRollbackContext(uid);
+        char uidPath[CERT_MAX_PATH_LEN] = { 0 };
+        if (ConstructUidPath(&context, CM_SYS_CREDENTIAL_STORE, uidPath, sizeof(uidPath)) != CM_SUCCESS) {
+            continue;
+        }
+        (void)rmdir(uidPath);
+        char *lastSlash = strrchr(uidPath, '/');
+        if (lastSlash != nullptr) {
+            *lastSlash = '\0';
+            (void)rmdir(uidPath);
+        }
+    }
+}
+
+/* sys credential store install parameter matching the rollback test profile */
+static struct CmAppCertParam MakeSysCredCertParam(const struct CmContext &context, struct CmBlob *certAlias)
+{
+    struct CmAppCertParam certParam = { 0 };
+    certParam.appCert = const_cast<struct CmBlob *>(&g_appCert);
+    certParam.appCertPwd = const_cast<struct CmBlob *>(&g_appCertPwd);
+    certParam.certAlias = certAlias;
+    certParam.store = CM_SYS_CREDENTIAL_STORE;
+    certParam.userId = context.userId;
+    certParam.level = CM_AUTH_STORAGE_LEVEL_EL1;
+    certParam.credFormat = FILE_P12;
+    certParam.aliasFormat = DEFAULT_FORMAT;
+    return certParam;
+}
 
 /* in-process probe: whether the huks key referenced by keyUri exists */
 static bool CmTestIsSignKeyExist(const struct CmContext *context, const struct CmBlob *keyUri)
@@ -146,6 +311,7 @@ public:
 void CmAppCertTest::SetUpTestCase(void)
 {
     CmTestCommon::CleanupRdbResidue();
+    CleanupRollbackCertDirResidue();
     g_selfTokenId = GetSelfTokenID();
     CmTestCommon::SetTestEnvironment(g_selfTokenId);
 }
@@ -153,6 +319,7 @@ void CmAppCertTest::SetUpTestCase(void)
 void CmAppCertTest::TearDownTestCase(void)
 {
     CmTestCommon::CleanupRdbResidue();
+    CleanupRollbackCertDirResidue();
     CmTestCommon::ResetTestEnvironment();
 }
 
@@ -235,7 +402,7 @@ HWTEST_F(CmAppCertTest, AppCertInstallTest003, TestSize.Level0)
     uint8_t certAliasBuf[] = "AppCertInstallTest003";
     struct CmBlob certAlias = { sizeof(certAliasBuf), certAliasBuf };
 
-    struct CmBlob appCert = { sizeof(g_p12AbnormalCertinfo), const_cast<uint8_t *>(g_p12AbnormalCertinfo) };
+    struct CmBlob appCert = { sizeof(P12_ABNORMAL_CERTINFO), const_cast<uint8_t *>(P12_ABNORMAL_CERTINFO) };
 
     uint8_t keyUriBuf[MAX_LEN_URI] = {0};
     struct CmBlob keyUri = { sizeof(keyUriBuf), keyUriBuf };
@@ -1163,66 +1330,136 @@ HWTEST_F(CmAppCertTest, AppCertInstallStoreFailRollbackTest001, TestSize.Level0)
 {
     (void)CreateCertPropertyRdb();
 
-    struct CmContext context = { 0 };
-    context.userId = TEST_ROLLBACK_USER_ID;
-    context.uid = TEST_ROLLBACK_UID;
-    const char *pkgName = "cm_sdk_test";
-    (void)memcpy_s(context.packageName, sizeof(context.packageName), pkgName, strlen(pkgName));
-
+    struct CmContext context = MakeRollbackContext(TEST_ROLLBACK_UID);
     uint8_t certAliasBuf[] = "keyA";
     struct CmBlob certAlias = { sizeof(certAliasBuf), certAliasBuf };
-    struct CmAppCertParam certParam = { 0 };
-    certParam.appCert = const_cast<struct CmBlob *>(&g_appCert);
-    certParam.appCertPwd = const_cast<struct CmBlob *>(&g_appCertPwd);
-    certParam.certAlias = &certAlias;
-    certParam.store = CM_SYS_CREDENTIAL_STORE;
-    certParam.userId = context.userId;
-    certParam.level = CM_AUTH_STORAGE_LEVEL_EL1;
-    certParam.credFormat = FILE_P12;
-    certParam.aliasFormat = DEFAULT_FORMAT;
+    struct CmAppCertParam certParam = MakeSysCredCertParam(context, &certAlias);
+    RollbackResidueGuard residueGuard(context, CM_SYS_CREDENTIAL_STORE);
 
     /* step 1: install success, the huks key must exist */
     uint8_t uriBuf[MAX_LEN_URI] = { 0 };
     struct CmBlob keyUri = { sizeof(uriBuf), uriBuf };
     int32_t ret = CmInstallAppCertPro(&context, &certParam, &keyUri);
-    EXPECT_EQ(ret, CM_SUCCESS) << "AppCertInstallStoreFailRollbackTest001 install failed, retcode:" << ret;
-    EXPECT_TRUE(CmTestIsSignKeyExist(&context, &keyUri))
+    if (ret == CM_SUCCESS) {
+        residueGuard.TrackKeyUri(keyUri); /* aborted later: do not leak the credential */
+    }
+    ASSERT_EQ(ret, CM_SUCCESS) << "AppCertInstallStoreFailRollbackTest001 install failed, retcode:" << ret;
+    ASSERT_TRUE(CmTestIsSignKeyExist(&context, &keyUri))
         << "AppCertInstallStoreFailRollbackTest001 huks key must exist after install";
 
     /* step 2: normal uninstall to restore clean state */
     ret = CmRemoveAppCert(&context, &keyUri, CM_SYS_CREDENTIAL_STORE);
-    EXPECT_EQ(ret, CM_SUCCESS) << "AppCertInstallStoreFailRollbackTest001 uninstall failed, retcode:" << ret;
-    EXPECT_FALSE(CmTestIsSignKeyExist(&context, &keyUri))
+    ASSERT_EQ(ret, CM_SUCCESS) << "AppCertInstallStoreFailRollbackTest001 uninstall failed, retcode:" << ret;
+    ASSERT_FALSE(CmTestIsSignKeyExist(&context, &keyUri))
         << "AppCertInstallStoreFailRollbackTest001 huks key must be deleted after uninstall";
 
     /* step 3: occupy the cert file path with a directory to make storing the cert file fail */
     char uidPath[CERT_MAX_PATH_LEN] = { 0 };
     ret = ConstructUidPath(&context, CM_SYS_CREDENTIAL_STORE, uidPath, sizeof(uidPath));
-    EXPECT_EQ(ret, CM_SUCCESS) << "AppCertInstallStoreFailRollbackTest001 get uid path failed, retcode:" << ret;
+    ASSERT_EQ(ret, CM_SUCCESS) << "AppCertInstallStoreFailRollbackTest001 get uid path failed, retcode:" << ret;
+    residueGuard.TrackUidPath(uidPath);
     char certFilePath[CERT_MAX_PATH_LEN] = { 0 };
     ASSERT_GE(snprintf_s(certFilePath, sizeof(certFilePath), sizeof(certFilePath) - 1, "%s/%s",
         uidPath, uriBuf), 0);
+    residueGuard.TrackCertFilePath(certFilePath);
     ASSERT_TRUE(mkdir(certFilePath, S_IRWXU) == 0 || errno == EEXIST);
 
-    /* step 4: reinstall must fail on storing the cert file */
+    /* step 4: reinstall must fail on storing the cert file; aborting here
+     * keeps step 5 from reporting a misleading "key leaked" cascade when the
+     * reinstall unexpectedly succeeded */
     uint8_t uriBuf2[MAX_LEN_URI] = { 0 };
     struct CmBlob keyUri2 = { sizeof(uriBuf2), uriBuf2 };
     ret = CmInstallAppCertPro(&context, &certParam, &keyUri2);
-    EXPECT_EQ(ret, CMR_ERROR_WRITE_FILE_FAIL)
+    if (ret == CM_SUCCESS) {
+        residueGuard.TrackKeyUri(keyUri2); /* unexpected success: do not leak the credential */
+    }
+    ASSERT_EQ(ret, CMR_ERROR_WRITE_FILE_FAIL)
         << "AppCertInstallStoreFailRollbackTest001 reinstall must fail, retcode:" << ret;
 
     /* step 5: the huks key imported by the failed install must be rolled back */
     EXPECT_FALSE(CmTestIsSignKeyExist(&context, &keyUri2))
         << "AppCertInstallStoreFailRollbackTest001 huks key leaked after install failed";
 
-    /* cleanup: remove the placeholder and the directories created for this isolated context */
-    (void)rmdir(certFilePath);
-    (void)rmdir(uidPath);
-    char *lastSlash = strrchr(uidPath, '/');
-    if (lastSlash != nullptr) {
-        *lastSlash = '\0';
-        (void)rmdir(uidPath);
+    /* cleanup: the placeholder directory, the installed credential and the
+     * isolated uid/user directories are removed by residueGuard on every
+     * path, including the ASSERT aborts above */
+}
+
+/**
+ * @tc.name: AppCertInstallRdbFailRollbackTest001
+ * @tc.desc: Test huks key is rolled back when install fails on inserting the cert property row
+ * @tc.type: FUNC
+ * @tc.require: AR000H0MI8 /SR000H09N9
+ */
+HWTEST_F(CmAppCertTest, AppCertInstallRdbFailRollbackTest001, TestSize.Level0)
+{
+    (void)CreateCertPropertyRdb();
+
+    struct CmContext context = MakeRollbackContext(TEST_RDB_ROLLBACK_UID);
+    uint8_t certAliasBuf[] = "keyA";
+    struct CmBlob certAlias = { sizeof(certAliasBuf), certAliasBuf };
+    struct CmAppCertParam certParam = MakeSysCredCertParam(context, &certAlias);
+    RollbackResidueGuard residueGuard(context, CM_SYS_CREDENTIAL_STORE);
+
+    /* step 1: install success, the huks key must exist */
+    uint8_t uriBuf[MAX_LEN_URI] = { 0 };
+    struct CmBlob keyUri = { sizeof(uriBuf), uriBuf };
+    int32_t ret = CmInstallAppCertPro(&context, &certParam, &keyUri);
+    if (ret == CM_SUCCESS) {
+        residueGuard.TrackKeyUri(keyUri); /* aborted later: do not leak the credential */
     }
+    ASSERT_EQ(ret, CM_SUCCESS) << "AppCertInstallRdbFailRollbackTest001 install failed, retcode:" << ret;
+    ASSERT_TRUE(CmTestIsSignKeyExist(&context, &keyUri)) <<
+        "AppCertInstallRdbFailRollbackTest001 huks key must exist after install";
+
+    /* step 2: normal uninstall to restore clean state */
+    ret = CmRemoveAppCert(&context, &keyUri, CM_SYS_CREDENTIAL_STORE);
+    ASSERT_EQ(ret, CM_SUCCESS) << "AppCertInstallRdbFailRollbackTest001 uninstall failed, retcode:" << ret;
+    ASSERT_FALSE(CmTestIsSignKeyExist(&context, &keyUri)) <<
+        "AppCertInstallRdbFailRollbackTest001 huks key must be deleted after uninstall";
+
+    char uidPath[CERT_MAX_PATH_LEN] = { 0 };
+    ret = ConstructUidPath(&context, CM_SYS_CREDENTIAL_STORE, uidPath, sizeof(uidPath));
+    ASSERT_EQ(ret, CM_SUCCESS) << "AppCertInstallRdbFailRollbackTest001 get uid path failed, retcode:" << ret;
+    residueGuard.TrackUidPath(uidPath);
+    char certFilePath[CERT_MAX_PATH_LEN] = { 0 };
+    ASSERT_GE(snprintf_s(certFilePath, sizeof(certFilePath), sizeof(certFilePath) - 1, "%s/%s",
+        uidPath, uriBuf), 0);
+
+    /* step 3: block inserts into cert_property with a TEMP trigger on the
+     * process's shared rdb store: the level query inside the install still
+     * reads, only the insert fails, so the install fails exactly at
+     * RdbInsertCertProperty */
+    RdbConfig rdbConfig;
+    rdbConfig.dbName = CERT_MANAGER_RDB_NAME;
+    rdbConfig.tableName = CERT_PROPERTY_TABLE_NAME;
+    auto rdbMgr = std::make_shared<CmRdbDataManager>(rdbConfig);
+    RdbInsertBlockGuard insertBlock(rdbMgr);
+    ASSERT_TRUE(insertBlock.IsBlocked()) <<
+        "AppCertInstallRdbFailRollbackTest001 failed to block the rdb insert";
+
+    /* step 4: reinstall must fail on inserting the rdb property row; aborting
+     * here keeps step 5 from reporting a misleading "key leaked" cascade when
+     * the reinstall unexpectedly failed elsewhere or succeeded */
+    uint8_t uriBuf2[MAX_LEN_URI] = { 0 };
+    struct CmBlob keyUri2 = { sizeof(uriBuf2), uriBuf2 };
+    ret = CmInstallAppCertPro(&context, &certParam, &keyUri2);
+    if (ret == CM_SUCCESS) {
+        residueGuard.TrackKeyUri(keyUri2); /* unexpected success: do not leak the credential */
+    }
+    ASSERT_EQ(ret, CMR_ERROR_INSERT_RDB_DATA_FAIL) <<
+        "AppCertInstallRdbFailRollbackTest001 reinstall must fail, retcode:" << ret;
+
+    /* step 5: the huks key imported by the failed install must be rolled back */
+    EXPECT_FALSE(CmTestIsSignKeyExist(&context, &keyUri2)) <<
+        "AppCertInstallRdbFailRollbackTest001 huks key leaked after install failed";
+    /* and the cert file written before the failed insert must be rolled back too */
+    EXPECT_NE(access(certFilePath, F_OK), 0) <<
+        "AppCertInstallRdbFailRollbackTest001 cert file leaked after install failed";
+
+    /* cleanup: the TEMP trigger is dropped by insertBlock and the isolated
+     * uid/user directories (plus any still-installed credential) are removed
+     * by residueGuard on every path, including the ASSERT aborts above */
 }
 } // end of namespace
 
