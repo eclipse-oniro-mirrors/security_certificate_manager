@@ -61,6 +61,7 @@ ohos_unittest("cm_sdk_test") {
     "unittest/src/cm_import_ukey_cert_test.cpp",
     "unittest/src/cm_init_test.cpp",
     "unittest/src/cm_is_authed_test.cpp",
+    "unittest/src/cm_js_error_desc_test.cpp",
     "unittest/src/cm_open_ukey_auth_dialog_ndk_test.cpp",
     "unittest/src/cm_pfx_test.cpp",
     "unittest/src/cm_pri_app_cert_test.cpp",

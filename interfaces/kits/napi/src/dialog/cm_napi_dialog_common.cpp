@@ -20,6 +20,7 @@
 
 #include "cm_log.h"
 #include "cm_type.h"
+#include "cm_js_error_desc.h"
 #include "iservice_registry.h"
 #include "bundle_mgr_proxy.h"
 #include "system_ability_definition.h"
@@ -412,6 +413,15 @@ napi_value GenerateBusinessError(napi_env env, int32_t errorCode,
 
     napi_value code = nullptr;
     int32_t outputCode = TranformErrorCode(errorCode);
+    // Paths without a metrics report never reach CmMetricsReport::Finish, so
+    // the unified finish-time error log is emitted here instead;
+    // report-carrying paths log in Finish, keeping NAPI and ANI identical.
+    if (metricsReport == nullptr) {
+        const char *errorDescription = OHOS::Security::CertManager::GetThrownDialogJsErrorDescription(
+            nullptr, outputCode, errorMessage);
+        CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s, nativeErrorCode: %d",
+            "unknown", outputCode, errorDescription, errorCode);
+    }
     NAPI_CALL(env, napi_create_int32(env, outputCode, &code));
     napi_value message = nullptr;
     NAPI_CALL(env, napi_create_string_utf8(env, errorMessage, NAPI_AUTO_LENGTH, &message));
@@ -432,6 +442,16 @@ napi_value GenerateBusinessError(napi_env env, int32_t errorCode,
 void ThrowError(napi_env env, int32_t errorCode, const std::string errMsg,
     OHOS::Security::CertManager::CmMetricsReport *metricsReport)
 {
+    // Paths without a metrics report never reach CmMetricsReport::Finish, so
+    // the unified finish-time error log is emitted here instead;
+    // report-carrying paths log in Finish, keeping NAPI and ANI identical.
+    if (metricsReport == nullptr) {
+        const char *errorDescription =
+            OHOS::Security::CertManager::GetThrownDialogJsErrorDescription(nullptr, errorCode,
+            errMsg.c_str());
+        CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s", "unknown", errorCode,
+            errorDescription);
+    }
     napi_value paramsError = nullptr;
     napi_value outCode = nullptr;
     napi_value message = nullptr;
@@ -524,7 +544,8 @@ bool IsParamNull(napi_env env, napi_value obj)
     return false;
 }
 
-int32_t GetCallerLabelName(std::shared_ptr<CmUIExtensionRequestContext> asyncContext)
+int32_t GetCallerLabelNameFromContext(
+    const std::shared_ptr<CmUIExtensionRequestContext> &asyncContext)
 {
     if (asyncContext == nullptr || asyncContext->context == nullptr) {
         CM_LOG_E("invalid param");

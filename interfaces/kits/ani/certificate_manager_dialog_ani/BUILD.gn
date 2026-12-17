@@ -50,6 +50,7 @@ ohos_shared_library("certmanager_dialog_ani") {
   ]
   external_deps = [
     "c_utils:utils",
+    "hilog:libhilog",
     "runtime_core:ani",
     "ability_base:base",
     "ability_base:want",

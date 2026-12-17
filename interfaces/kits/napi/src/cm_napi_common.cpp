@@ -21,6 +21,7 @@
 #include "cm_log.h"
 #include "cm_type.h"
 #include "cm_api_common.h"
+#include "cm_js_error_desc.h"
 
 namespace CMNapi {
 
@@ -454,6 +455,14 @@ napi_value GenerateBusinessError(napi_env env, int32_t errorCode,
 
     napi_value code = nullptr;
     int32_t outCode = TranformErrorCode(errorCode);
+    // Paths without a metrics report never reach CmMetricsReport::Finish, so
+    // the unified finish-time error log is emitted here instead;
+    // report-carrying paths log in Finish, keeping NAPI and ANI identical.
+    if (metricsReport == nullptr) {
+        const char *errorDescription = GetThrownJsErrorDescription(nullptr, outCode, errorMsg);
+        CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s, nativeErrorCode: %d",
+            "unknown", outCode, errorDescription, errorCode);
+    }
     NAPI_CALL(env, napi_create_int32(env, outCode, &code));
 
     napi_value message = nullptr;
@@ -475,6 +484,14 @@ napi_value GenerateBusinessError(napi_env env, int32_t errorCode,
 void ThrowError(napi_env env, int32_t errorCode, std::string errMsg,
     OHOS::Security::CertManager::CmMetricsReport *metricsReport)
 {
+    // Paths without a metrics report never reach CmMetricsReport::Finish, so
+    // the unified finish-time error log is emitted here instead;
+    // report-carrying paths log in Finish, keeping NAPI and ANI identical.
+    if (metricsReport == nullptr) {
+        const char *errorDescription = GetThrownJsErrorDescription(nullptr, errorCode, errMsg.c_str());
+        CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s", "unknown", errorCode,
+            errorDescription);
+    }
     napi_value paramsError = nullptr;
     napi_value code = nullptr;
     napi_value message = nullptr;

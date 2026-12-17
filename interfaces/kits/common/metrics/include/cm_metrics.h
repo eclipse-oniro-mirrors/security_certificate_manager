@@ -70,15 +70,22 @@ public:
      */
     int64_t GetElapsedMs() const;
 
+    /**
+     * @brief Name of the JS interface this report was created for; used by the
+     *        error paths to attribute error logs to the calling interface.
+     */
+    const std::string &GetInterfaceName() const;
+
 private:
     /**
      * Histogram-key prefix resolved once at construction: `<kind-prefix><interfaceName>`,
      * e.g. `DeviceCertificateKit.certificateManager.init`. Each metric report
      * appends its own suffix (".CALL" / ".Time" / ".errcode") on demand.
      */
+    std::string interfaceName_;
     std::string keyPrefix_;
 
-    [[maybe_unused]] CmMetricsKind kind_ = CmMetricsKind::NON_DIALOG;
+    CmMetricsKind kind_ = CmMetricsKind::NON_DIALOG;
     std::chrono::steady_clock::time_point startTime_;
     bool started_ = false;
     bool finished_ = false;

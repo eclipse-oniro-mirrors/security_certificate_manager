@@ -14,6 +14,8 @@
  */
 
 #include "cm_metrics.h"
+#include "cm_js_error_desc.h"
+#include "cm_log.h"
 
 #include <algorithm>
 #include <vector>
@@ -128,7 +130,7 @@ constexpr int32_t DIALOG_DEFAULT_INDEX = 5;
 
 CmMetricsReport::CmMetricsReport(const std::string &interfaceName,
     CmMetricsKind kind)
-    : kind_(kind)
+    : interfaceName_(interfaceName), kind_(kind)
 {
     const char *prefix = (kind == CmMetricsKind::DIALOG) ? K_PREFIX_DIALOG : K_PREFIX_NON_DIALOG;
     keyPrefix_ = std::string(prefix) + interfaceName;
@@ -149,6 +151,19 @@ void CmMetricsReport::Finish([[maybe_unused]] int32_t errorCode)
 {
     if (finished_) {
         return;  // Double-Finish: idempotent, no-op.
+    }
+    if (errorCode != CM_SUCCESS) {
+        // Unified error log for every JS interface, NAPI and ANI alike: they
+        // all converge here with the JS-side error code right before the
+        // error surfaces to JS. Paths without a metrics report (parameter
+        // validation before one exists) log at their throw sites instead.
+        const char *errorDescription = (kind_ == CmMetricsKind::DIALOG) ?
+            GetThrownDialogJsErrorDescription(interfaceName_.c_str(), errorCode,
+                CM_UNDOCUMENTED_JS_ERROR_DESCRIPTION) :
+            GetThrownJsErrorDescription(interfaceName_.c_str(), errorCode,
+                CM_UNDOCUMENTED_JS_ERROR_DESCRIPTION);
+        CM_LOG_E("interface: %s, errorCode: %d, errorDescription: %s",
+            interfaceName_.c_str(), errorCode, errorDescription);
     }
     if (!started_) {
         /**
@@ -194,4 +209,10 @@ int64_t CmMetricsReport::GetElapsedMs() const
     return 0;
 #endif
 }
+
+const std::string &CmMetricsReport::GetInterfaceName() const
+{
+    return interfaceName_;
+}
+
 } // namespace OHOS::Security::CertManager

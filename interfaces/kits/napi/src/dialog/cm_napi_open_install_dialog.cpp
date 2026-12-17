@@ -360,7 +360,7 @@ napi_value CMNapiOpenInstallCertDialog(napi_env env, napi_callback_info info)
         return nullptr;
     }
 
-    if (GetCallerLabelName(asyncContext) != CM_SUCCESS) {
+    if (GetCallerLabelNameFromContext(asyncContext) != CM_SUCCESS) {
         CM_LOG_E("get caller labelName faild");
         ThrowError(env, DIALOG_ERROR_GENERIC, "get caller labelName faild", &report);
         return nullptr;

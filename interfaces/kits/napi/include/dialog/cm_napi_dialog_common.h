@@ -57,7 +57,8 @@ napi_value GenerateBusinessError(napi_env env, int32_t errorCode,
 
 void GeneratePromise(napi_env env, napi_deferred deferred, int32_t resultCode,
     napi_value *result, int32_t length);
-int32_t GetCallerLabelName(std::shared_ptr<CmUIExtensionRequestContext> asyncContext);
+int32_t GetCallerLabelNameFromContext(
+    const std::shared_ptr<CmUIExtensionRequestContext> &asyncContext);
 
 bool IsParamNull(napi_env env, napi_value obj);
 

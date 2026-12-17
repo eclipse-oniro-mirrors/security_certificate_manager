@@ -53,6 +53,7 @@ ohos_shared_library("certmanager_ani") {
   ]
   external_deps = [
     "c_utils:utils",
+    "hilog:libhilog",
     "runtime_core:ani",
     "ipc:ipc_core",
     "bundle_framework:appexecfwk_base",
