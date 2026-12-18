@@ -20,14 +20,16 @@
 #include "cm_log.h"
 
 namespace OHOS::Security::CertManager::Ani {
+/* unit-test seam, compiled only when the build target defines
+ * CM_TEST_API_ENABLE (the thread-pool / dialog *ForTest precedent):
+ * production artifacts carry none of it. The fixture of
+ * cm_ani_onfinish_test.cpp injects/inspects the OnFinish state. */
+#ifdef CM_TEST_API_ENABLE
+class CmAniOnFinishTest;
+#endif
+
 class CmUpdateImpl : public CertManagerAniImpl {
 public:
-    /* ani params */
-    ani_arraybuffer aniHandle = nullptr;
-    ani_arraybuffer aniData = nullptr;
-    /* parsed params */
-    CmBlob handle = { 0 };
-    CmBlob data = { 0 };
     CmUpdateImpl(ani_env *env, ani_arraybuffer aniHandle, ani_arraybuffer aniData);
     ~CmUpdateImpl() {};
 
@@ -36,6 +38,18 @@ public:
     int32_t InvokeInnerApi() override;
     int32_t UnpackResult() override;
     void OnFinish() override;
+
+private:
+    /* ani params */
+    ani_arraybuffer aniHandle = nullptr;
+    ani_arraybuffer aniData = nullptr;
+    /* parsed params */
+    CmBlob handle = { 0 };
+    CmBlob data = { 0 };
+
+#ifdef CM_TEST_API_ENABLE
+    friend class CmAniOnFinishTest;
+#endif
 };
 }
 #endif // CM_UPDATE_IMPL_H

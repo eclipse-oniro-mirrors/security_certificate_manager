@@ -31,7 +31,10 @@
 using namespace testing::ext;
 using namespace OHOS::Security::CertManager::Ani;
 
-namespace {
+namespace OHOS::Security::CertManager::Ani {
+/* Friend fixture of CmUpdateImpl (see cm_update_impl.h): the HWTEST_F bodies
+ * live in classes DERIVED from this fixture and C++ friendship is not
+ * inherited, so every private access goes through these static helpers. */
 class CmAniOnFinishTest : public testing::Test {
 public:
     static void SetUpTestCase(void) {}
@@ -41,8 +44,26 @@ public:
     void SetUp() {}
 
     void TearDown() {}
-};
 
+    static void InjectUpdateBlobs(CmUpdateImpl &impl, const CmBlob &handle, const CmBlob &data)
+    {
+        impl.handle = handle;
+        impl.data = data;
+    }
+
+    static const CmBlob &GetUpdateHandle(const CmUpdateImpl &impl)
+    {
+        return impl.handle;
+    }
+
+    static const CmBlob &GetUpdateData(const CmUpdateImpl &impl)
+    {
+        return impl.data;
+    }
+};
+} // namespace OHOS::Security::CertManager::Ani
+
+namespace {
 static CmBlob MakeTestBlob(uint32_t size)
 {
     CmBlob blob = { 0, nullptr };
@@ -63,17 +84,16 @@ static CmBlob MakeTestBlob(uint32_t size)
 HWTEST_F(CmAniOnFinishTest, CmAniOnFinishTest001, TestSize.Level1)
 {
     CmUpdateImpl impl(nullptr, nullptr, nullptr);
-    impl.handle = MakeTestBlob(16);
-    impl.data = MakeTestBlob(32);
-    ASSERT_NE(impl.handle.data, nullptr);
-    ASSERT_NE(impl.data.data, nullptr);
+    InjectUpdateBlobs(impl, MakeTestBlob(16), MakeTestBlob(32));
+    ASSERT_NE(GetUpdateHandle(impl).data, nullptr);
+    ASSERT_NE(GetUpdateData(impl).data, nullptr);
 
     impl.OnFinish();
 
-    EXPECT_EQ(impl.handle.data, nullptr);
-    EXPECT_EQ(impl.handle.size, 0u);
-    EXPECT_EQ(impl.data.data, nullptr);
-    EXPECT_EQ(impl.data.size, 0u);
+    EXPECT_EQ(GetUpdateHandle(impl).data, nullptr);
+    EXPECT_EQ(GetUpdateHandle(impl).size, 0u);
+    EXPECT_EQ(GetUpdateData(impl).data, nullptr);
+    EXPECT_EQ(GetUpdateData(impl).size, 0u);
 }
 
 /**
@@ -87,10 +107,10 @@ HWTEST_F(CmAniOnFinishTest, CmAniOnFinishTest002, TestSize.Level1)
 
     impl.OnFinish();
 
-    EXPECT_EQ(impl.handle.data, nullptr);
-    EXPECT_EQ(impl.handle.size, 0u);
-    EXPECT_EQ(impl.data.data, nullptr);
-    EXPECT_EQ(impl.data.size, 0u);
+    EXPECT_EQ(GetUpdateHandle(impl).data, nullptr);
+    EXPECT_EQ(GetUpdateHandle(impl).size, 0u);
+    EXPECT_EQ(GetUpdateData(impl).data, nullptr);
+    EXPECT_EQ(GetUpdateData(impl).size, 0u);
 }
 
 /**
