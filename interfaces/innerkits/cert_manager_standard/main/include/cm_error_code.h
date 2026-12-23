@@ -174,6 +174,8 @@ enum CMDialogErrorCode {
 
     /* Caller-provided keystore password is incorrect in the install dialog (-> 29700008) */
     CMR_DIALOG_ERROR_KEYSTORE_PWD_INCORRECT = -1022,
+    /* UI content of the caller is not ready, e.g. called before onWindowStageCreate (-> 401) */
+    CMR_DIALOG_ERROR_UI_CONTENT_NOT_READY = -1023,
 };
 
 #ifdef __cplusplus

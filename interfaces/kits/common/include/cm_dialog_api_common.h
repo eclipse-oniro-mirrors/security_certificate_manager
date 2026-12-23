@@ -52,6 +52,9 @@ enum ErrorCode {
 };
 CM_HIDDEN_INLINE const std::string DIALOG_NO_PERMISSION_MSG = "the caller has no permission";
 CM_HIDDEN_INLINE const std::string DIALOG_INVALID_PARAMS_MSG = "the input parameters is invalid";
+CM_HIDDEN_INLINE const std::string DIALOG_UI_CONTENT_NOT_READY_MSG =
+    "Parameter error. The UI content of the context is not ready. "
+    "Call this API after loadContent succeeds in onWindowStageCreate.";
 CM_HIDDEN_INLINE const std::string DIALOG_GENERIC_MSG = "There is an internal error. Possible causes: "
     "1.IPC communication failed. 2.Memory operation error.";
 CM_HIDDEN_INLINE const std::string DIALOG_OPERATION_CANCELS_MSG = "the user cancels the installation operation";
@@ -176,6 +179,8 @@ CM_HIDDEN_INLINE const std::unordered_map<int32_t, int32_t> DIALOG_CODE_TO_JS_CO
     { CMR_DIALOG_ERROR_NOT_SUPPORTED, DIALOG_ERROR_NOT_SUPPORTED },
     // The input parameter is invalid
     { CMR_DIALOG_ERROR_PARAM_INVALID, PARAM_ERROR },
+    // The UI content of the caller context is not ready (timing misuse, -> 401)
+    { CMR_DIALOG_ERROR_UI_CONTENT_NOT_READY, PARAM_ERROR },
     // The device is not supported
     { CMR_DIALOG_ERROR_CAPABILITY_NOT_SUPPORTED, DIALOG_ERROR_CAPABILITY_NOT_SUPPORTED },
     // The device has no available cert
@@ -212,6 +217,7 @@ CM_HIDDEN_INLINE const std::unordered_map<int32_t, std::string> DIALOG_CODE_TO_M
     { CMR_DIALOG_ERROR_NOT_SUPPORTED, DIALOG_NOT_SUPPORTED_MSG },
     { CMR_DIALOG_ERROR_NOT_ENTERPRISE_DEVICE, NOT_ENTERPRISE_DEVICE_MSG },
     { CMR_DIALOG_ERROR_PARAM_INVALID, DIALOG_INVALID_PARAMS_MSG },
+    { CMR_DIALOG_ERROR_UI_CONTENT_NOT_READY, DIALOG_UI_CONTENT_NOT_READY_MSG },
     { CMR_DIALOG_ERROR_CAPABILITY_NOT_SUPPORTED, CAPABILITY_NOT_SUPPORTED_MSG },
     { CMR_DIALOG_ERROR_NO_AVAILABLE_CERTIFICATE, NO_AVAILABLE_CERTIFICATE_MSG },
     { CMR_DIALOG_ERROR_KEYSTORE_PWD_INCORRECT, KEYSTORE_PWD_INCORRECT_MSG },

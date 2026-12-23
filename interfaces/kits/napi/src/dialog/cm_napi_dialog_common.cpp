@@ -88,7 +88,7 @@ void StartUIExtensionAbility(std::shared_ptr<CmUIExtensionRequestContext> asyncC
     auto uiContent = abilityContext->GetUIContent();
     if (uiContent == nullptr) {
         CM_LOG_E("uiContent is null");
-        ThrowError(asyncContext->env, PARAM_ERROR, "uiContent is null",
+        ThrowError(asyncContext->env, PARAM_ERROR, DIALOG_UI_CONTENT_NOT_READY_MSG,
             asyncContext->metricsReport.get());
         return;
     }

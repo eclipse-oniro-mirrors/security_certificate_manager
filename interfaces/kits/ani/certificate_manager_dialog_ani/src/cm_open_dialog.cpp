@@ -289,7 +289,7 @@ int32_t StartUIExtensionAbility(std::shared_ptr<AbilityContext> context, OHOS::A
     auto uiContent = context->GetUIContent();
     if (uiContent == nullptr) {
         CM_LOG_E("uiContent is null");
-        return CMR_DIALOG_ERROR_PARAM_INVALID;
+        return CMR_DIALOG_ERROR_UI_CONTENT_NOT_READY;
     }
 
     OHOS::Ace::ModalUIExtensionCallbacks extensionCallbacks = {
