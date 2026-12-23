@@ -438,7 +438,11 @@ bool CreateCmContext(struct CmContext &cmContext, uint8_t *myData, uint32_t &rem
 
 bool GetDynamicStringFromBuffer(uint8_t *srcData, uint32_t *remainSize, uint32_t *offset, char **outStr)
 {
-    if (*remainSize < sizeof(uint32_t)) {
+    if (srcData == nullptr || remainSize == nullptr || offset == nullptr || outStr == nullptr) {
+        return false;
+    }
+    *outStr = nullptr;
+    if (*remainSize < sizeof(uint8_t)) {
         return false;
     }
 
@@ -452,17 +456,25 @@ bool GetDynamicStringFromBuffer(uint8_t *srcData, uint32_t *remainSize, uint32_t
 
     const int maxStrlen = 10;
     strLen = strLen % maxStrlen;
+    if (strLen == 0) {
+        return false;
+    }
     if (*remainSize < strLen) {
         strLen = *remainSize;
     }
-
-    *outStr = new char[strLen + 1];
-    errno_t result = memcpy_s(*outStr, strLen, srcData + *offset, strLen);
-    if (result != 0) {
+    if (strLen == 0) {
         return false;
     }
-    
-    (*outStr)[strLen] = '\0';
+
+    char *buffer = new char[strLen + 1];
+    errno_t result = memcpy_s(buffer, strLen + 1, srcData + *offset, strLen);
+    if (result != 0) {
+        delete[] buffer;
+        return false;
+    }
+ 
+    buffer[strLen] = '\0';
+    *outStr = buffer;
     *offset += strLen;
     *remainSize -= strLen;
     return true;
