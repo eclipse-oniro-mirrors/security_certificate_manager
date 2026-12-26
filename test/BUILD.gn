@@ -210,6 +210,7 @@ ohos_unittest("cm_sdk_test") {
     "relational_store:native_rdb",
     "runtime_core:ani",
     "runtime_core:ani_helpers",
+    "samgr:samgr_proxy",
     "selinux_adapter:librestorecon",
     "zlib:libz",
   ]
